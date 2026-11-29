@@ -14,9 +14,11 @@
 
 import { Matrix4, Quaternion, Vector3 } from "three";
 import { qmul, qinv } from "./unity-springbone.js";
+import { sourceWindForce, sourceWindPart, sourceWindVectors } from "./source-wind.js";
 
 export const mirrorQ = (q) => [q[0], -q[1], -q[2], q[3]];  // reflect a rotation through the YZ plane (X mirror)
 const sanitize = (n) => n.replace(/\s/g, "_").replace(/[\[\]\.:\/]/g, ""); // three's PropertyBinding.sanitizeNodeName
+const WIND_ACCELERATION = 1.6;
 
 // Largest eigenvector of a symmetric 4x4 (cyclic Jacobi), used by Horn's absolute orientation.
 function maxEigenvector(N) {
@@ -134,6 +136,18 @@ export class SpringBoneBinding {
   /** three.js objects whose rotation the simulation writes. */
   get drivenObjects() { return this.springs.map((id) => this.nodes.get(id)); }
 
+  bindWind({ affected }) {
+    this.windParts = new Map();
+    const active = new Set(this.rig.managers.filter((manager) => manager.automaticUpdates && !manager.isPaused)
+      .flatMap((manager) => manager.bones.filter((bone) => bone.enabled).map((bone) => bone.node)));
+    for (const id of this.springs) {
+      if (!active.has(id)) continue;
+      const draws = affected.get(this.nodes.get(id));
+      const part = sourceWindPart([this.rig.h.name.get(id)], draws, this.rig.bones.get(id).windInfluence ?? 1);
+      if (part) this.windParts.set(id, part);
+    }
+  }
+
   _rootLocalPos(o) { return new Vector3().setFromMatrixPosition(o.matrixWorld).applyMatrix4(this._rootInv).toArray(); }
   _rootLocalQuat(o) {
     const m = new Matrix4().multiplyMatrices(this._rootInv, o.matrixWorld);
@@ -180,9 +194,11 @@ export class SpringBoneBinding {
   }
 
   /** Read the animated pose, step the physics `steps` times (1 per rendered 60 fps frame), write back. */
-  update(steps = 1) {
+  update(steps = 1, wind = null) {
     this.syncDrivers();
-    for (let i = 0; i < steps; i++) this.rig.step();
+    const vectors = this.windParts?.size ? sourceWindVectors(wind, this, this._rootInv, WIND_ACCELERATION) : null;
+    const windForBone = vectors ? (id) => sourceWindForce(vectors, this.windParts.get(id)) : null;
+    for (let i = 0; i < steps; i++) this.rig.step(undefined, windForBone);
     this.writeSprings();
   }
 

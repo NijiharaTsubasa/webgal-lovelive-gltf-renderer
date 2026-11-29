@@ -89,7 +89,7 @@ export class MagicaClothTeam {
    * Advance one rendered frame.  world(id) -> { matrix (column-major localToWorld), position, rotation, scale } in
    * Unity space for any id of readTransformIds.  Returns { bones } (BoneCloth) or { meshes } (MeshCloth).
    */
-  frame(deltaTime, world) {
+  frame(deltaTime, world, wind = null) {
     const { team, state: s, proxy, params, colliders } = this;
     const simDT = this.simulationDeltaTime;
     teamFrameTime(team, deltaTime, simDT, this.maxCount);
@@ -105,7 +105,7 @@ export class MagicaClothTeam {
     for (let i = 0; i < team.updateCount; i++) {
       teamStep(team, simDT);
       if (colliders.count) collidersStartStep(colliders, team);
-      stepUpdateParticles(s, team, this.power, simDT);
+      stepUpdateParticles(s, team, this.power, simDT, wind);
       stepUpdateBaseLinePose(s, team);
       solveTether(s, team);
       solveDistance(s, team, this.power);

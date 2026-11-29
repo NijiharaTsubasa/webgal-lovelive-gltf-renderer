@@ -12,6 +12,7 @@ import { buildBoneCloth } from "../src/magica-cloth2/build.js";
 import { buildMeshCloth } from "../src/magica-cloth2/build-mesh.js";
 import { prebuildMagicaCloth2 } from "../src/magica-cloth2/prebuild.js";
 import { createModelPhysics, ModelPhysics } from "../src/model-physics.js";
+import { collectSourceWindDraws } from "../src/source-wind.js";
 
 // converter physics.source.magicaCloth2 of 3d_costume_1001103101 (Kaho), trimmed to the skirt (MeshCloth, edge
 // collision, 9 colliders), back hair (BoneCloth with triangles) and necktie (BoneCloth, no colliders)
@@ -242,6 +243,56 @@ test("MagicaCloth2 three binding: base pose reproduces the rest mesh, motion mov
   binding.release();
   assert.deepEqual(mesh.geometry.getAttribute("position").array, original);
   binding.bones.forEach((b, i) => assert.ok(b.node.getWorldPosition(new THREE.Vector3()).distanceTo(restBones[i]) < 1e-9));
+});
+
+test("host wind reaches visible BoneCloth and MeshCloth through their source influence and active selections", () => {
+  const setup = (meshClothEnabled = true) => {
+    const source = fixture();
+    for (const component of source.components) {
+      const data = component.fields.serializeData;
+      if (component.class === "MagicaCloth" && data.clothType === 0) {
+        data.wind = { ...data.wind, influence: .25 };
+        data.windInfluenceProperty = 0;
+      }
+    }
+    const { root, mesh, resolve, resolvePrimitive } = sceneFor(source);
+    const binding = new MagicaClothBinding(source, root, { resolve, resolvePrimitive, meshClothEnabled });
+    const hair = binding.teams.find((t) => t.def.buildId.endsWith("BackHair"));
+    const moving = binding.bones.find((b) => b.team === hair && (hair.state.attr[b.v] & 3) === 2);
+    const hairDraw = new THREE.Mesh(new THREE.PlaneGeometry(.02, .02), new THREE.MeshBasicMaterial());
+    moving.node.add(hairDraw);
+    binding.bindWind(collectSourceWindDraws(root));
+    return { binding, root, mesh, hair };
+  };
+  const original = setup(), zero = setup(), wind = setup(), disabled = setup(false);
+  assert.equal(disabled.binding.teams.some((team) => !team.proxy.isBoneCloth), false);
+  const skirt = wind.binding.teams.find((team) => !team.proxy.isBoneCloth);
+  assert.deepEqual(wind.binding.windParts.get(skirt), { channel: "cloth", gain: .25 });
+  assert.deepEqual(wind.binding.windParts.get(wind.hair), { channel: "hair", gain: .85 });
+
+  // The mapping has drawn fixed vertices as well. Keep only a triangle of fixed references.
+  const mapping = skirt.def.mappings[0];
+  const fixedVertices = mapping.referenceIndices.filter((_, idx) => (mapping.attr[idx] & 1) !== 0);
+  wind.mesh.geometry.setIndex(Array.from(fixedVertices.slice(0, 3)));
+  wind.binding.bindWind(collectSourceWindDraws(wind.root));
+  assert.equal(wind.binding.windParts.has(skirt), false);
+  wind.mesh.geometry.setIndex(null);
+  wind.binding.bindWind(collectSourceWindDraws(wind.root));
+
+  const calm = { right: new THREE.Vector3(1, 0, 0), up: new THREE.Vector3(0, 1, 0), hair: 0, cloth: 0, accessory: 0, lift: 0 };
+  for (let frame = 0; frame < 25; frame++) {
+    original.binding.restore(); zero.binding.restore(); wind.binding.restore();
+    original.binding.update(1 / 60);
+    zero.binding.update(1 / 60, calm);
+    wind.binding.update(1 / 60, { ...calm, cloth: .8, lift: .6 });
+  }
+  const positions = ({ binding }) => binding.teams.map(({ state }) => state.nextPos);
+  assert.deepEqual(positions(zero), positions(original));
+  const baselineSkirt = original.binding.teams.find((team) => !team.proxy.isBoneCloth);
+  assert.ok(skirt.state.nextPos.some((p, i) => dist(p, baselineSkirt.state.nextPos[i]) > .001));
+  assert.ok(wind.hair.state.nextPos.some((p, i) => dist(p, original.hair.state.nextPos[i]) > .001));
+  assert.deepEqual(wind.hair.state.nextPos.filter((_, i) => (wind.hair.state.attr[i] & 1) !== 0),
+    original.hair.state.nextPos.filter((_, i) => (original.hair.state.attr[i] & 1) !== 0));
 });
 
 test("ModelPhysics runs MagicaCloth2 after the other physics and drops the generic springs it replaces", () => {

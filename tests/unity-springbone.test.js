@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { SpringRig, qmul, testMotion } from "../src/unity-springbone.js";
 import { ModelPhysics, validatePhysics } from "../src/model-physics.js";
+import { SpringBoneBinding } from "../src/unity-springbone-three.js";
+import { collectSourceWindDraws } from "../src/source-wind.js";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/unity-springbone/${name}`, import.meta.url), "utf8"));
 const doc = fixture("3d_costume_2019102201.json");
@@ -79,6 +81,45 @@ function buildThreeCostume(source) {
   for (const t of data.transforms) t.node = nodeOf.has(t.id) ? nodeOf.get(t.id) : null;
   return { root, objects, nodeOf, data, toThreeRot, R };
 }
+
+test("host wind preserves each UnityChan source bone's influence and leaves reset and zero inputs on original forces", () => {
+  const { root, objects, data } = buildThreeCostume(doc);
+  const components = data.components.filter((c) => c.class === "SpringBone" && c.fields.m_Enabled &&
+    /Hair/.test(data.transforms.find((t) => t.id === c.transformId).name));
+  assert.ok(components.length >= 2);
+  components[0].fields.windInfluence = 0;
+  components[1].fields.windInfluence = .25;
+  const rig = SpringRig.fromJSON(data);
+  const nodeById = new Map(data.transforms.filter((t) => t.node !== null).map((t) => [t.id, objects[t.node]]));
+  const binding = new SpringBoneBinding(rig, root, { find: (_name, _root, id) => nodeById.get(id) });
+  const selected = components.slice(0, 2).map((c) => rig.bones.get(c.transformId));
+  for (const bone of selected) {
+    nodeById.get(bone.node).add(new THREE.Mesh(new THREE.PlaneGeometry(.02, .02), new THREE.MeshBasicMaterial()));
+  }
+  binding.bindWind(collectSourceWindDraws(root));
+  assert.equal(binding.windParts.has(selected[0].node), false);
+  assert.deepEqual(binding.windParts.get(selected[1].node), { channel: "hair", gain: .85 * .25 });
+  const external = [];
+  for (const bone of selected) {
+    const integrate = bone.updateSpring.bind(bone);
+    bone.updateSpring = (dt, forces) => { external.push({ bone, forces }); integrate(dt, forces); };
+  }
+  binding.reset(1);
+  const original = external.slice(); // A shared spring bone can be updated by two nested managers.
+  external.length = 0;
+  const wind = { right: new THREE.Vector3(1, 0, 0), up: new THREE.Vector3(0, 1, 0), hair: 0, cloth: 0, accessory: 0, lift: .5 };
+  binding.update(1, wind);
+  assert.equal(external.length, original.length);
+  for (const [index, { bone, forces }] of external.entries()) {
+    const { bone: originalBone, forces: baseline } = original[index];
+    assert.equal(bone, originalBone);
+    if (bone === selected[0]) assert.equal(forces, baseline);
+    else assert.ok(Math.abs(forces[1] - baseline[1] - 1.6 * .5 * .85 * .25 / binding.scale) < 1e-8);
+  }
+  external.length = 0;
+  binding.update(1, { ...wind, lift: 0 });
+  assert.deepEqual(external, original);
+});
 
 test("ModelPhysics drives source SpringBone data through a re-oriented, mirrored three.js skeleton exactly", () => {
   const { root, objects, nodeOf, data } = buildThreeCostume(doc);

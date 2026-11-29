@@ -237,14 +237,14 @@ export class OffscreenCharacter {
     }
   }
 
-  update(delta, render = true) {
+  update(delta, render = true, sampleWind) {
     if (this.disposed) return;
     if (!Number.isFinite(delta)) throw new Error('Character delta must be finite');
     this.surface?.assertDrawable(this);
     const elapsed = Math.max(0, delta);
     this.blink.update(Math.min(elapsed, 0.1) * 1000);
     this.applyHostInputs();
-    this.character.update(elapsed);
+    this.character.update(elapsed, sampleWind);
     if (render) this.character.render();
   }
 

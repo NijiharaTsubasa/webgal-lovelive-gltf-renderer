@@ -275,6 +275,7 @@ export function decodeMagicaCloth2(source, { meshClothEnabled = true } = {}) {
       const sd = c.fields.serializeData;
       Object.assign(cloth, {
         clothType: sd.clothType, updateMode: sd.updateMode, params: clothParameters(sd),
+        rootBoneIds: (sd.rootBones ?? []).map((ref) => ref?.transformId), windInfluence: sd.wind?.influence ?? 1,
         colliders: (sd.colliderCollisionConstraint.colliderList ?? []).filter(Boolean)
           .map((r) => colliders.get(`${r.transformId}/${r.class}`)).filter(Boolean),
         prebuilt: !!(pb && pb.enabled && pb.sharePreBuildData && pb.uniquePreBuildData),

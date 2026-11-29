@@ -5,11 +5,14 @@
 import * as THREE from "three";
 import { Hierarchy, qmul, qinv } from "../unity-springbone.js";
 import { fitSimilarity, mirrorQ } from "../unity-springbone-three.js";
+import { sourceWindForce, sourceWindPart, sourceWindVectors } from "../source-wind.js";
 import { decodeMagicaCloth2 } from "./data.js";
 import { MagicaClothTeam } from "./cloth.js";
+import { isFixed, isMove } from "./simulation.js";
 
 const tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion(), tmpV = new THREE.Vector3();
 const writeR = new THREE.Quaternion(), writeT = new THREE.Vector3();   // MappedMesh.write: the binding's fit, set once per call
+const WIND_ACCELERATION = 1.6;  // Source-wind stage and strong-gust capture calibration, for both horizontal and lift.
 
 export class MagicaClothBinding {
   /**
@@ -108,6 +111,36 @@ export class MagicaClothBinding {
   /** drivenObjects plus the BoneCloth bones left invalid by their selection data (animation only, no physics). */
   get coveredObjects() { return [...this.covered]; }
 
+  bindWind({ meshes, affected }) {
+    this.windParts = new Map();
+    for (const team of this.teams) {
+      const { def, state } = team;
+      const draws = new Set();
+      const names = [this.h.name.get(def.transformId), ...def.rootBoneIds.map((id) => this.h.name.get(id))];
+      if (team.proxy.isBoneCloth) {
+        for (const bone of this.bones) {
+          if (bone.team !== team || !isMove(state.attr[bone.v])) continue;
+          for (const draw of affected.get(bone.node) ?? []) draws.add(draw);
+        }
+      } else if (state.attr.some(isMove)) {
+        for (const { mesh, mapping, team: owner } of this.meshes) {
+          if (owner !== team) continue;
+          const meshDraws = meshes.get(mesh) ?? [];
+          for (const draw of meshDraws) {
+            const visibleMovingVertex = mapping.referenceIndices.some((vertex, i) =>
+              isMove(mapping.attr[i]) && !isFixed(mapping.attr[i]) && draw.vertices.has(vertex));
+            if (visibleMovingVertex) {
+              draws.add(draw);
+              names.push(mapping.name);
+            }
+          }
+        }
+      }
+      const part = sourceWindPart(names, draws, def.windInfluence);
+      if (part) this.windParts.set(team, part);
+    }
+  }
+
   _rootLocalPos(o) { return tmpV.setFromMatrixPosition(o.matrixWorld).applyMatrix4(this._rootInv).toArray(); }
   _rootLocalQuat(o) {
     tmpM.multiplyMatrices(this._rootInv, o.matrixWorld);
@@ -162,12 +195,15 @@ export class MagicaClothBinding {
   }
 
   /** One rendered frame (after the animation and all LateUpdate behaviours): read, simulate, write. */
-  update(deltaTime) {
+  update(deltaTime, wind = null) {
     if (!this.teams.length) return;
     this.syncDrivers();
     const world = (id) => this.world(id);
+    const vectors = this.windParts?.size ? sourceWindVectors(wind, this, this._rootInv, WIND_ACCELERATION) : null;
     const outputs = new Map();
-    for (const team of this.teams) outputs.set(team, team.frame(deltaTime, world));
+    for (const team of this.teams) {
+      outputs.set(team, team.frame(deltaTime, world, vectors ? sourceWindForce(vectors, this.windParts.get(team)) : null));
+    }
     this.writeBones(outputs);
     for (const m of this.meshes) m.write(outputs.get(m.team).meshes.find((r) => r.mapping === m.mapping), this);
   }
@@ -213,6 +249,7 @@ export class MagicaClothBinding {
     for (const m of this.meshes) m.destroy();
     this.meshes.length = 0;
     this.teams.length = 0;
+    this.windParts?.clear();
   }
 }
 

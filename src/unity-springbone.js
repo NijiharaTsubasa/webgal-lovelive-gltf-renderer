@@ -585,7 +585,7 @@ export class SpringManager {
     for (const b of this.bones) b.initialize(this);
   }
 
-  updateDynamics(deltaTime = 1 / 60) {
+  updateDynamics(deltaTime = 1 / 60, windForBone = null) {
     if (this.isPaused) {
       this.bones.forEach((b, i) => { if (b.enabled) b.computeRotationAndApply(this.boneIsAnimated[i] ? this.dynamicRatio : 1); });
       return;
@@ -593,7 +593,8 @@ export class SpringManager {
     const dt = this.fps > 0 ? 1 / this.fps : deltaTime; // fixed step, NOT the frame time
     this.bones.forEach((b, i) => {
       if (!b.enabled) return;
-      b.updateSpring(dt, this.gravity); // GetSumOfForcesOnBone: gravity (+ ForceProviders: none in the data)
+      const wind = windForBone?.(b.node);
+      b.updateSpring(dt, wind ? add(this.gravity, wind) : this.gravity); // GetSumOfForcesOnBone, then host acceleration
       b.satisfyConstraints(dt, this.boneIsAnimated[i] ? this.dynamicRatio : 1);
     });
   }
@@ -626,8 +627,8 @@ export class SpringRig {
     this.h.setLocal(this.h.name.has(node) ? node : this.h.id(node), { pos, rot });
   }
 
-  step(deltaTime = 1 / 60) { // one rendered frame: SpringManager.LateUpdate (execution order 0) per manager
-    for (const m of this.managers) if (m.automaticUpdates) m.updateDynamics(deltaTime);
+  step(deltaTime = 1 / 60, windForBone = null) { // one rendered frame: SpringManager.LateUpdate (execution order 0) per manager
+    for (const m of this.managers) if (m.automaticUpdates) m.updateDynamics(deltaTime, windForBone);
   }
 
   /**

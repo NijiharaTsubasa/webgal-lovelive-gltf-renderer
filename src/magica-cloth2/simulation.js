@@ -50,7 +50,7 @@ export function preTeamUpdate(s, team) {
 }
 
 /** SimulationStepUpdateParticles: base pose interpolation, local inertia, damping, gravity, prediction. */
-export function stepUpdateParticles(s, team, simulationPower, dt) {
+export function stepUpdateParticles(s, team, simulationPower, dt, wind = null) {
   const c = team.center, p = team.params;
   for (let v = 0; v < s.count; v++) {
     const attr = s.attr[v], depth = s.depth[v];
@@ -77,9 +77,10 @@ export function stepUpdateParticles(s, team, simulationPower, dt) {
       // damping (before the forces so that gravity is not damped)
       const damping = M.saturate(M.evaluateCurve(p.dampingCurveData, depth));
       velocity = M.mul(velocity, M.saturate(1 - damping * simulationPower[2]));
-      // forces: gravity (no external impact, no wind zones in the data)
+      // Gravity retains the team's scale. Host wind arrives as source-world acceleration.
       let force = M.mul(p.worldGravityDirection, p.gravity * team.gravityRatio);
       force = M.mul(force, team.scaleRatio);
+      if (wind) force = M.add(force, wind);
       velocity = M.add(velocity, M.mul(force, dt));
       nextPos = M.add(nextPos, M.mul(velocity, dt));
     } else {

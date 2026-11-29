@@ -2,9 +2,11 @@ import * as THREE from "three";
 import { clothTopology, primitiveMesh, morphTerms } from "./cloth-geometry.js";
 import { maximumStretch } from "./physics-math.js";
 import { createJoltClothSolver } from "./jolt-cloth-solver.js";
+import { bindGenericClothWind } from "./generic-wind.js";
 export { clothTopology, vertexSkinMatrix } from "./cloth-geometry.js";
 const STEP = 1 / 60;
 const UP = new THREE.Vector3(0, 1, 0);
+const WIND_ACCELERATION = 12;
 const isIdentity = (matrix) => matrix.elements.every((value, i) => Object.is(value, i % 5 === 0 ? 1 : 0));
 const identityPreserves = (elements) => {
   for (let i = 0; i < 16; i += 1) {
@@ -26,6 +28,8 @@ class Cloth {
     this.sourceNormal = this.geometry.getAttribute("normal");
     if (!this.sourceNormal) throw new Error("cloth 需要 NORMAL 数据");
     this.topology = clothTopology(this.geometry, definition.fixed);
+    this.windChannel = bindGenericClothWind(this.mesh, this.topology);
+    this.windGravity = new Array(3);
     this.solver = null;
     this.changedAttributes = false;
     try {
@@ -170,18 +174,18 @@ class Cloth {
     const colliders = this.colliderPoses(), radius = this.radius();
     this.solver.reset(this.targets, colliders, radius);
     this.targets.forEach((v, i) => this.previousTargets[i].copy(v));
-    for (let i = 0; i < this.warmupSteps; i += 1) this.step(1, 1, colliders, radius);
+    for (let i = 0; i < this.warmupSteps; i += 1) this.step(1, 1, this.definition.gravity, colliders, radius);
     this.needsReset = false;
   }
 
-  step(alpha, previousAlpha = alpha, colliders = this.colliderPoses(), radius = this.radius()) {
+  step(alpha, previousAlpha = alpha, gravity = this.definition.gravity, colliders = this.colliderPoses(), radius = this.radius()) {
     for (let i = 0; i < this.targets.length; i += 1) {
       this.stepTargets[i].lerpVectors(this.previousTargets[i], this.targets[i], alpha);
       this.stepPreviousTargets[i].lerpVectors(this.previousTargets[i], this.targets[i], previousAlpha);
     }
     this.solver.step({
       targets: this.stepTargets, previousTargets: this.stepPreviousTargets,
-      stiffness: this.definition.stiffness, gravity: this.definition.gravity, delta: STEP,
+      stiffness: this.definition.stiffness, gravity, delta: STEP,
       colliders, radius,
     });
   }
@@ -224,12 +228,21 @@ class Cloth {
     this.geometry.computeBoundingBox(); this.geometry.computeBoundingSphere();
   }
 
-  update(delta) {
+  update(delta, wind) {
     this.sampleTargets();
     if (this.needsReset) this.initialize();
     this.accumulator += Math.min(delta, 0.1);
     const steps = Math.floor((this.accumulator + 1e-10) / STEP);
-    for (let i = 0; i < steps; i += 1) { this.step((i + 1) / steps, i / steps); this.accumulator -= STEP; }
+    let gravity = this.definition.gravity;
+    const amount = this.windChannel && wind ? wind[this.windChannel] * WIND_ACCELERATION : 0;
+    if (steps && amount) {
+      const { x, y, z } = wind.right;
+      this.windGravity[0] = gravity[0] + x * amount;
+      this.windGravity[1] = gravity[1] + y * amount;
+      this.windGravity[2] = gravity[2] + z * amount;
+      gravity = this.windGravity;
+    }
+    for (let i = 0; i < steps; i += 1) { this.step((i + 1) / steps, i / steps, gravity); this.accumulator -= STEP; }
     if (steps) this.targets.forEach((v, i) => this.previousTargets[i].copy(v));
     this.writeGeometry();
   }
@@ -253,10 +266,10 @@ export async function createMeshCloth(root, definitions) {
   const system = {
     records,
     beforeAnimation() { for (const cloth of records) cloth.restore(); },
-    update(delta) {
+    update(delta, wind) {
       if (!Number.isFinite(delta) || delta < 0) throw new Error("cloth delta 必须为非负有限数");
       if (!enabled) return;
-      for (const cloth of records) cloth.update(delta);
+      for (const cloth of records) cloth.update(delta, wind);
     },
     reset(warmupSteps = 30) { for (const cloth of records) { cloth.needsReset = true; cloth.accumulator = 0; cloth.warmupSteps = warmupSteps; } },
     setEnabled(value) { system.beforeAnimation(); enabled = Boolean(value); system.reset(); },

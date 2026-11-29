@@ -14,6 +14,8 @@ import { SpringRig } from "./unity-springbone.js";
 import { SpringBoneBinding } from "./unity-springbone-three.js";
 import { MagicaClothBinding } from "./magica-cloth2/three-binding.js";
 import { primitiveMesh } from "./cloth-geometry.js";
+import { bindGenericSpringWind } from "./generic-wind.js";
+import { collectSourceWindDraws } from "./source-wind.js";
 export { maximumStretch } from "./physics-math.js";
 
 const STEP = 1 / 60;
@@ -127,6 +129,7 @@ export async function createModelPhysics(root, parts, { meshClothEnabled = true 
     }
     definitions.push({
       physics,
+      motionGroup: part.component.motionGroup ?? part.component.group,
       resolvePrimitive: (index, primitive) => {
         const node = nodes[index];
         const meshIndex = part.gltf.parser.json.nodes[index]?.mesh;
@@ -169,11 +172,13 @@ export async function createModelPhysics(root, parts, { meshClothEnabled = true 
   }
 }
 
-/** Generic secondary motion. Source-game solvers and names are intentionally absent. */
+/** Secondary motion on the composed character. */
 export class ModelPhysics {
   constructor(root, definitions, { meshClothEnabled = true } = {}) {
     this.root = root;
     this.enabled = true;
+    this.wind = null;
+    this.springWindApplied = false;
     this.records = [];
     this.sourceSprings = [];
     this.sourceMagica = [];
@@ -206,7 +211,7 @@ export class ModelPhysics {
         }
       });
     }
-    for (const { physics, resolve, resolvePrimitive } of definitions) {
+    for (const { physics, resolve, resolvePrimitive, motionGroup } of definitions) {
       validatePhysics(physics);
       // Source-faithful MagicaCloth2 (physics.source.magicaCloth2, PreBuild cloths only).  Its BoneCloth bones and
       // MeshCloth meshes replace the generic springs / cloths the converter keeps as a fallback for them.
@@ -296,7 +301,7 @@ export class ModelPhysics {
         }, [{ colliders: definition.colliders.map((i) => colliders[i]) }]);
         joint.center = this.translationCenter;
         joint.setInitState();
-        const record = { node, definition, anchor, bone, tail, joint, base: node.quaternion.clone(),
+        const record = { node, definition, anchor, bone, tail, joint, motionGroup, base: node.quaternion.clone(),
           output: node.quaternion.clone(), outputWorld: node.matrixWorld.clone() };
         this.records.push(record); springs.push(record);
       }
@@ -326,6 +331,12 @@ export class ModelPhysics {
       }
     }
     this.records.sort((a, b) => depth(a.node) - depth(b.node));
+    this.springWind = bindGenericSpringWind(root, this.records);
+    if (this.sourceMagica.length || this.sourceSprings.length) {
+      const draws = collectSourceWindDraws(root);
+      for (const m of this.sourceMagica) m.bindWind(draws);
+      for (const s of this.sourceSprings) s.binding.bindWind(draws);
+    }
     this.updateColliders();
   }
 
@@ -345,6 +356,11 @@ export class ModelPhysics {
     this.root.updateMatrixWorld(true);
   }
 
+  /** Set the current world-space scene wind, with signed horizontal channels. */
+  setWind(wind) {
+    this.wind = wind && (wind.hair || wind.cloth || wind.accessory || wind.lift) ? wind : null;
+  }
+
   reset(warmupSteps = 30, clothWarmupSteps = warmupSteps) {
     this.meshCloth?.reset(clothWarmupSteps);
     for (const m of this.sourceMagica) m.reset();
@@ -357,9 +373,9 @@ export class ModelPhysics {
   /** Advance the entire animated model at the same time as its collisions. */
   advance(delta, animate, afterPhysics = () => {}) {
     if (!Number.isFinite(delta) || delta < 0) throw new Error("physics delta 必须为非负有限数");
-    const tick = (dt) => {
+    const tick = (dt, secondsBeforeFrameEnd = 0) => {
       this.beforeAnimation();
-      animate(dt);
+      animate(dt, secondsBeforeFrameEnd);
       this.update(dt);
       afterPhysics();
       this.stepSourceMagica(dt);
@@ -375,7 +391,7 @@ export class ModelPhysics {
     // collision steps. Preserve animation time and settle at its new pose.
     if (delta > .1) {
       this.beforeAnimation();
-      animate(delta + this.frameAccumulator);
+      animate(delta + this.frameAccumulator, 0);
       // A long frame must not trigger the expensive initial thirty-step
       // settling loop again, otherwise overload perpetuates itself forever.
       // Jolt refreshes transported cloth bounds after the first native step;
@@ -391,7 +407,7 @@ export class ModelPhysics {
     const count = Math.floor((this.frameAccumulator + 1e-10) / STEP);
     this.frameAccumulator = Math.max(0, this.frameAccumulator - count * STEP);
     if (!count && this.needsReset) tick(0);
-    for (let i = 0; i < count; i += 1) tick(STEP);
+    for (let i = 0; i < count; i += 1) tick(STEP, this.frameAccumulator + (count - 1 - i) * STEP);
   }
 
   /**
@@ -400,7 +416,7 @@ export class ModelPhysics {
    */
   stepSourceMagica(delta) {
     if (!this.enabled) return;
-    for (const m of this.sourceMagica) m.update(delta);
+    for (const m of this.sourceMagica) m.update(delta, this.wind);
   }
 
   updateColliders(matricesReady = false) {
@@ -444,9 +460,31 @@ export class ModelPhysics {
     this.translationCenter.matrixWorld.makeTranslation(e[12], e[13], e[14]);
   }
 
-  step(matricesReady = false) {
+  applySpringWind(wind) {
+    if (!this.springWind.length || (!wind && !this.springWindApplied)) return;
+    this.springWindApplied = false;
+    for (const binding of this.springWind) {
+      const { record, channel, gain, lift } = binding;
+      const horizontal = wind ? wind[channel] * gain : 0;
+      const upward = wind ? wind.lift * lift : 0;
+      if (!horizontal && !upward && !binding.active) continue;
+      const settings = record.joint.settings;
+      settings.gravityDir.fromArray(record.definition.gravity);
+      binding.active = Boolean(horizontal || upward);
+      if (binding.active) {
+        this.springWindApplied = true;
+        if (horizontal) settings.gravityDir.addScaledVector(wind.right, horizontal);
+        if (upward) settings.gravityDir.addScaledVector(wind.up, upward);
+      }
+      settings.gravityPower = settings.gravityDir.length();
+      settings.gravityDir.normalize();
+    }
+  }
+
+  step(matricesReady = false, wind = this.wind) {
     if (!matricesReady) this.refreshWorldMatrices();
     this.updateColliders(true);
+    this.applySpringWind(wind);
     for (const r of this.records) {
       r.node.quaternion.copy(r.base);
       r.node.updateWorldMatrix(!withinRoot(this.root, r.node), false);
@@ -460,7 +498,7 @@ export class ModelPhysics {
     }
     this.solveCollisionEdges(true);
     // One game frame per fixed step (60 fps); the SpringManager itself integrates with 1/simulationFrameRate.
-    for (const s of this.sourceSprings) s.binding.update(1);
+    for (const s of this.sourceSprings) s.binding.update(1, wind);
   }
 
   /** Preserve a corrected pose in public VRM particle state without rebasing animation. */
@@ -564,7 +602,7 @@ export class ModelPhysics {
       for (const s of this.sourceSprings) s.binding.reset(0);
       // Settle initial overlap before the first displayed frame; this does not
       // change the animation/rest pose and is not a replacement default pose.
-      for (let i = 0; i < this.warmupSteps; i += 1) this.step(true);
+      for (let i = 0; i < this.warmupSteps; i += 1) this.step(true, null);
       this.needsReset = false;
     }
     this.accumulator += Math.min(delta, 0.1);
@@ -580,7 +618,8 @@ export class ModelPhysics {
     for (const s of this.sourceSprings) s.binding.writeSprings();
     this.root.updateMatrixWorld(true);
     for (const r of this.records) r.outputWorld.copy(r.node.matrixWorld);
-    this.meshCloth?.update(delta);
+    if (this.wind) this.meshCloth?.update(delta, this.wind);
+    else this.meshCloth?.update(delta);
   }
 
   destroy() {
@@ -591,6 +630,8 @@ export class ModelPhysics {
     this.sourceMagica.length = 0;
     this.magicaMeshes.clear();
     this.records.length = 0;
+    this.springWind.length = 0;
+    this.wind = null;
     this.sourceSprings.length = 0;
     this.colliders.length = 0;
     this.collisionEdges.length = 0;

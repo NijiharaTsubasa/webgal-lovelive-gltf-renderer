@@ -39,6 +39,13 @@ export interface OffscreenCharacterOptions {
   /** Fixed view height and vertical center in model world units (meters). */
   framing?: { viewHeight: number; centerY: number; groupOffsets?: Record<string, number> };
 }
+/** Unit axes in character-canvas coordinates (+X right, +Y up). Channel amplitudes include gust and direction. */
+export interface CharacterWind {
+  rightX: number; rightY: number;
+  upX: number; upY: number;
+  hair: number; cloth: number; accessory: number; lift: number;
+}
+export type CharacterWindSampler = (secondsBeforeFrameEnd: number) => CharacterWind | null;
 export class OffscreenCharacter {
   static create(options: OffscreenCharacterOptions): Promise<OffscreenCharacter>;
   static preload(options: OffscreenCharacterOptions): Promise<void>;
@@ -58,7 +65,7 @@ export class OffscreenCharacter {
     closingDuration: number; closedDuration: number; openingDuration: number }>): void;
   setMouth(value: number | null): void;
   /** Advance animation and physics; pass false to skip drawing this frame. */
-  update(delta: number, render?: boolean): void;
+  update(delta: number, render?: boolean, sampleWind?: CharacterWindSampler): void;
   renderCurrentPose(): void;
   dispose(): void;
 }

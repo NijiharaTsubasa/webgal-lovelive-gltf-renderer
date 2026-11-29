@@ -588,10 +588,24 @@ export class CharacterRenderer {
     return motionChange;
   }
 
-  update(delta) {
+  update(delta, sampleWind) {
     this.frameDelta = delta;
     let motionChange = null;
-    const animate = step => { motionChange = this.evaluatePose(step) ?? motionChange; };
+    if (sampleWind) this.camera.updateWorldMatrix(true, false);
+    const animate = (step, remaining = 0) => {
+      motionChange = this.evaluatePose(step) ?? motionChange;
+      const sample = sampleWind?.(remaining);
+      if (sample) {
+        const wind = this.worldWind ??= { right: new THREE.Vector3(), up: new THREE.Vector3() };
+        wind.right.set(sample.rightX, sample.rightY, 0).transformDirection(this.camera.matrixWorld);
+        wind.up.set(sample.upX, sample.upY, 0).transformDirection(this.camera.matrixWorld);
+        wind.hair = sample.hair;
+        wind.cloth = sample.cloth;
+        wind.accessory = sample.accessory;
+        wind.lift = sample.lift;
+        this.physics?.setWind(wind);
+      } else if (this.worldWind) this.physics?.setWind(null);
+    };
     if (this.physics) this.physics.advance(delta, animate, () => {
       this.behaviors?.afterPhysics(); this.applyFocusEyes();
     });
@@ -605,6 +619,7 @@ export class CharacterRenderer {
 
   prepareFrame() {
     this.frameDelta = 0;
+    if (this.worldWind) this.physics?.setWind(null);
     // Evaluate exactly one zero-time tick without consuming the fixed-step
     // accumulator. update(0) retains the solver's normal initial settling.
     this.physics?.beforeAnimation();
