@@ -6,7 +6,7 @@ import { bindGenericClothWind } from "./generic-wind.js";
 export { clothTopology, vertexSkinMatrix } from "./cloth-geometry.js";
 const STEP = 1 / 60;
 const UP = new THREE.Vector3(0, 1, 0);
-const WIND_ACCELERATION = 12;
+const WIND_ACCELERATION = 48;
 const isIdentity = (matrix) => matrix.elements.every((value, i) => Object.is(value, i % 5 === 0 ? 1 : 0));
 const identityPreserves = (elements) => {
   for (let i = 0; i < 16; i += 1) {

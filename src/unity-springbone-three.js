@@ -14,7 +14,7 @@
 
 import { Matrix4, Quaternion, Vector3 } from "three";
 import { qmul, qinv } from "./unity-springbone.js";
-import { sourceWindForce, sourceWindPart, sourceWindVectors } from "./source-wind.js";
+import { boneWindGain, sourceWindForce, sourceWindPart, sourceWindVectors } from "./source-wind.js";
 
 export const mirrorQ = (q) => [q[0], -q[1], -q[2], q[3]];  // reflect a rotation through the YZ plane (X mirror)
 const sanitize = (n) => n.replace(/\s/g, "_").replace(/[\[\]\.:\/]/g, ""); // three's PropertyBinding.sanitizeNodeName
@@ -143,8 +143,11 @@ export class SpringBoneBinding {
     for (const id of this.springs) {
       if (!active.has(id)) continue;
       const draws = affected.get(this.nodes.get(id));
-      const part = sourceWindPart([this.rig.h.name.get(id)], draws, this.rig.bones.get(id).windInfluence ?? 1);
-      if (part) this.windParts.set(id, part);
+      const influence = this.rig.bones.get(id).windInfluence ?? 1;
+      const part = sourceWindPart([this.rig.h.name.get(id)], draws, influence);
+      if (!part) continue;
+      part.gain *= boneWindGain(part.channel, influence);
+      this.windParts.set(id, part);
     }
   }
 

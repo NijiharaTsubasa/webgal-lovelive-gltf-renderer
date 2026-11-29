@@ -267,7 +267,7 @@ test("host wind reaches visible BoneCloth and MeshCloth through their source inf
   const original = setup(), zero = setup(), wind = setup(), disabled = setup(false);
   assert.equal(disabled.binding.teams.some((team) => !team.proxy.isBoneCloth), false);
   const skirt = wind.binding.teams.find((team) => !team.proxy.isBoneCloth);
-  assert.deepEqual(wind.binding.windParts.get(skirt), { channel: "cloth", gain: .25 });
+  assert.deepEqual(wind.binding.windParts.get(skirt), { channel: "cloth", gain: .25 * 2.5 });
   assert.deepEqual(wind.binding.windParts.get(wind.hair), { channel: "hair", gain: .85 });
 
   // The mapping has drawn fixed vertices as well. Keep only a triangle of fixed references.

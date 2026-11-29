@@ -1,3 +1,4 @@
+import { Matrix4, Vector3 } from "three";
 import { HUMANOID_BONE_NAMES } from "./skeleton-composer.js";
 
 const hair = /hair|ponytail|pigtail/i;
@@ -55,7 +56,7 @@ function draws(mesh) {
 }
 
 /** Bind scene-wind channels once against the composed skeleton and its drawn skin. */
-export function bindGenericSpringWind(root, records) {
+export function bindGenericSpringWind(root, records, referenceRadius = 0) {
   const candidates = new Map();
   for (const record of records) {
     const name = record.node.name;
@@ -131,13 +132,52 @@ export function bindGenericSpringWind(root, records) {
     }
   });
 
-  const bindings = [];
+  const bindings = [], fabric = new Map();
+  const inverseRoot = new Matrix4().copy(root.matrixWorld).invert();
+  const origin = new Vector3(), tip = new Vector3();
   for (const { record, role: namedRole, inferred, supported, blocked } of candidates.values()) {
     if (!supported || blocked) continue;
     const role = namedRole ?? inferred;
     const llas = record.motionGroup === "llas";
-    const gain = { hair: llas ? 0.24 : 0.31, hem: llas ? 0.19 : 0.13, sleeve: llas ? 0.11 : 0.13, accessory: 0.11 }[role];
-    bindings.push({ record, gain, channel: role === "hem" || role === "sleeve" ? "cloth" : role, lift: role === "hair" ? 0.20 : 0 });
+    const gain = { hair: llas ? 0.24 : 0.31, hem: 0.90, sleeve: 0.55, accessory: 0.65 }[role];
+    const binding = { record, gain, channel: role === "hem" || role === "sleeve" ? "cloth" : role,
+      lift: role === "hair" ? 0.20 : 0 };
+    bindings.push(binding);
+    if (role === "hair") continue;
+    let length = 0;
+    if (referenceRadius > 0) {
+      origin.setFromMatrixPosition(record.node.matrixWorld).applyMatrix4(inverseRoot);
+      tip.fromArray(record.definition.tail).applyMatrix4(record.node.matrixWorld).applyMatrix4(inverseRoot);
+      length = tip.distanceTo(origin);
+    }
+    fabric.set(record.node, { binding, role, length, reach: length, count: 1 });
+  }
+  // Child joints inherit their parent's rotation. Share the bend along each
+  // continuous fabric chain so subdividing a skirt strip does not multiply its swing.
+  const springNodes = new Set(records.map(({ node }) => node));
+  for (const [joint, end] of fabric) {
+    const chain = [end];
+    let reach = end.length;
+    for (let node = joint.parent; node && node !== root; node = node.parent) {
+      if (HUMANOID_BONE_NAMES.has(node.name)) break;
+      if (!springNodes.has(node)) continue;
+      const parent = fabric.get(node);
+      if (parent?.role !== end.role) break;
+      chain.push(parent);
+      reach += parent.length;
+    }
+    for (const link of chain) {
+      link.count = Math.max(link.count, chain.length);
+      link.reach = Math.max(link.reach, reach);
+    }
+  }
+  for (const { binding, role, count, reach } of fabric.values()) {
+    binding.gain /= count;
+    // A short cuff or bow has little tip travel at the same angle. Measure
+    // the whole strip in character space so scaling or subdivision is neutral.
+    if (role !== "hem" && reach > 0) {
+      binding.gain *= Math.max(1, Math.min(2.5, .30 * referenceRadius / reach));
+    }
   }
   return bindings;
 }

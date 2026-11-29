@@ -19,6 +19,17 @@ const sources = {
   sleeve: { channel: "cloth", gain: .85 },
   ribbon: { channel: "accessory", gain: .6 },
 };
+// Host amplitude in the original solvers' acceleration units. The source
+// team's own wind influence and the part profile still scale each binding.
+export function boneWindGain(channel, influence) {
+  if (channel === "hair") return 1;
+  if (channel === "accessory") return 15;
+  // Full-influence fabric already bends easily. Between .25 and 1 use a
+  // square-root response to the authored influence; beyond that interval the
+  // bounded gain leaves zero, the sign and proportional scaling intact.
+  return 4 / Math.sqrt(Math.min(1, Math.max(.25, Math.abs(influence))));
+}
+export const MESH_WIND_GAIN = { hair: 1, cloth: 2.5, accessory: 6.25 };
 const coreDraw = { part: "protected" };
 const handBlend = { part: "handBlend" };
 const handJoint = /^(Left|Right)(Hand|Thumb|Index|Middle|Ring|Little)/;

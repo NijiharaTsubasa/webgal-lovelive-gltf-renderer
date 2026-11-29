@@ -5,14 +5,14 @@
 import * as THREE from "three";
 import { Hierarchy, qmul, qinv } from "../unity-springbone.js";
 import { fitSimilarity, mirrorQ } from "../unity-springbone-three.js";
-import { sourceWindForce, sourceWindPart, sourceWindVectors } from "../source-wind.js";
+import { boneWindGain, MESH_WIND_GAIN, sourceWindForce, sourceWindPart, sourceWindVectors } from "../source-wind.js";
 import { decodeMagicaCloth2 } from "./data.js";
 import { MagicaClothTeam } from "./cloth.js";
 import { isFixed, isMove } from "./simulation.js";
 
 const tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion(), tmpV = new THREE.Vector3();
 const writeR = new THREE.Quaternion(), writeT = new THREE.Vector3();   // MappedMesh.write: the binding's fit, set once per call
-const WIND_ACCELERATION = 1.6;  // Source-wind stage and strong-gust capture calibration, for both horizontal and lift.
+const WIND_ACCELERATION = 1.6;
 
 export class MagicaClothBinding {
   /**
@@ -137,7 +137,9 @@ export class MagicaClothBinding {
         }
       }
       const part = sourceWindPart(names, draws, def.windInfluence);
-      if (part) this.windParts.set(team, part);
+      if (!part) continue;
+      part.gain *= team.proxy.isBoneCloth ? boneWindGain(part.channel, def.windInfluence) : MESH_WIND_GAIN[part.channel];
+      this.windParts.set(team, part);
     }
   }
 

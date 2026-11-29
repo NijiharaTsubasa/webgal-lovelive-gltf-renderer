@@ -1,7 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
-import { collectSourceWindDraws, sourceWindPart, sourceWindVectors } from "../src/source-wind.js";
+import { boneWindGain, collectSourceWindDraws, sourceWindPart, sourceWindVectors } from "../src/source-wind.js";
+
+test("bone fabric retains zero and signed source influence across the calibrated range", () => {
+  const cloth = influence => influence * boneWindGain("cloth", influence);
+  for (const [influence, expected] of [[0, 0], [.125, 1], [.25, 2], [.5625, 3], [1, 4], [2, 8]]) {
+    assert.equal(cloth(influence), expected);
+    if (influence) assert.equal(cloth(-influence), -expected);
+    assert.equal(boneWindGain("hair", influence), 1);
+    assert.equal(boneWindGain("accessory", influence), 15);
+  }
+});
 
 test("source wind uses visible indexed draw groups and positive weights on the actual drawn bones", () => {
   const root = new THREE.Group(), hair = new THREE.Bone(), hand = new THREE.Bone(), spare = new THREE.Bone();

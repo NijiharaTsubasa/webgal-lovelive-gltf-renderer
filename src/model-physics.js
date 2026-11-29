@@ -331,7 +331,7 @@ export class ModelPhysics {
       }
     }
     this.records.sort((a, b) => depth(a.node) - depth(b.node));
-    this.springWind = bindGenericSpringWind(root, this.records);
+    this.springWind = bindGenericSpringWind(root, this.records, this.referenceRadius);
     if (this.sourceMagica.length || this.sourceSprings.length) {
       const draws = collectSourceWindDraws(root);
       for (const m of this.sourceMagica) m.bindWind(draws);
