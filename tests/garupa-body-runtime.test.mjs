@@ -159,3 +159,24 @@ test('parameter changes, repeated application and restore do not accumulate defo
     assertPoseMatches(nodes, baseline, `cycle=${cycle} restored`);
   }
 });
+
+test('held body parameters reuse the solve across facial changes and still reapply the pose', () => {
+  const { root, nodes } = targetRig(1.37);
+  const body = new ParameterBodyPose(root, 1.37);
+  const evaluate = body.evaluate;
+  let solves = 0;
+  body.evaluate = parameters => { solves++; return evaluate(parameters); };
+
+  const parameters = { PARAM_ANGLE_X: 12, PARAM_MOUTH_OPEN_Y: 0 };
+  body.applyParameters(parameters);
+  const held = snapshot(nodes);
+  body.restore();
+  parameters.PARAM_MOUTH_OPEN_Y = 1;
+  body.applyParameters(parameters);
+  assert.equal(solves, 1);
+  assertPoseMatches(nodes, held, 'held pose reapplied');
+
+  parameters.PARAM_ANGLE_X = -12;
+  body.applyParameters(parameters);
+  assert.equal(solves, 2);
+});

@@ -114,6 +114,9 @@ test("a frame-sized whole-character teleport settles springs at the new pose", (
     let steps = 0;
     live.sim.advance(1 / 300, () => { steps++; });
     assert.equal(steps, 1);
+    live.sim.advance(.12, () => { live.hips.position.z -= 12; });
+    assert.equal(resets, 2, `a teleport at scale ${scale} must also reset during a long frame`);
+    assert.equal(live.sim.frameAccumulator, 0);
     live.sim.destroy(); fresh.sim.destroy();
   }
 });
@@ -217,6 +220,20 @@ test("repeated long frames do not restart the thirty-step settling loop", () => 
   for (let i = 0; i < 5; i += 1) sim.advance(.2, (dt) => { time += dt; });
   assert.equal(time, 1);
   assert.equal(steps, 10, `long frames must settle in two steps each, not thirty: ${steps}`);
+  sim.destroy();
+});
+
+test("intermittent long frames do not restart settled spring motion", () => {
+  const f = fixture();
+  f.physics.springs[0].gravity = [.4, 0, 0];
+  const sim = f.create();
+  const tip = () => f.bone.localToWorld(new THREE.Vector3(0, -1, 0));
+  for (let i = 0; i < 300; i++) sim.advance(1 / 60, () => {});
+  const settled = tip();
+  for (let i = 0; i < 30; i++) {
+    sim.advance(i % 11 === 10 ? .12 : 1 / 60, () => {});
+    assert.ok(tip().distanceTo(settled) < 1e-5, "long frame kicked a resting spring");
+  }
   sim.destroy();
 });
 

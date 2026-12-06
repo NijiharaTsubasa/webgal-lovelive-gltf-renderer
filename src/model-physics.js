@@ -333,6 +333,7 @@ export class ModelPhysics {
       }
     }
     this.records.sort((a, b) => depth(a.node) - depth(b.node));
+    this.springNodes = new Set(this.records.map((r) => r.node));
     this.springWind = bindGenericSpringWind(root, this.records, this.referenceRadius);
     if (this.sourceMagica.length || this.sourceSprings.length) {
       const draws = collectSourceWindDraws(root);
@@ -378,7 +379,7 @@ export class ModelPhysics {
     const tick = (dt, secondsBeforeFrameEnd = 0) => {
       this.beforeAnimation();
       animate(dt, secondsBeforeFrameEnd);
-      this.update(dt);
+      this.update(dt, false, true);
       afterPhysics();
       this.stepSourceMagica(dt);
       this.syncPose();
@@ -394,12 +395,11 @@ export class ModelPhysics {
     if (delta > .1) {
       this.beforeAnimation();
       animate(delta + this.frameAccumulator, 0);
-      // A long frame must not trigger the expensive initial thirty-step
-      // settling loop again, otherwise overload perpetuates itself forever.
-      // Jolt refreshes transported cloth bounds after the first native step;
-      // the second resolves contacts at the new pose after a large jump.
+      // Keep settled spring particles across a frame gap. Two steps retain
+      // the recovery budget for Jolt's transported bounds and contacts.
+      const preserveSpringParticles = !this.needsReset;
       this.reset(2);
-      this.update(0);
+      this.update(0, preserveSpringParticles, true);
       afterPhysics();
       this.stepSourceMagica(0);
       this.syncPose();
@@ -453,6 +453,15 @@ export class ModelPhysics {
       if (r.tailNode && !withinRoot(this.root, r.tailNode)) r.tailNode.updateWorldMatrix(true, false);
     }
     this.updateTranslationCenter();
+  }
+
+  refreshSpringOutput(node) {
+    if (this.springNodes.has(node) || node.updateMatrixWorld !== THREE.Object3D.prototype.updateMatrixWorld
+      || node.updateMatrix !== THREE.Object3D.prototype.updateMatrix) {
+      node.updateMatrixWorld(true);
+      return;
+    }
+    for (const child of node.children) this.refreshSpringOutput(child);
   }
 
   updateTranslationCenter() {
@@ -602,7 +611,7 @@ export class ModelPhysics {
     for (const r of changed) this.syncRecord(r, true);
   }
 
-  update(delta) {
+  update(delta, preserveSpringParticles = false, reuseAnimatedMatrices = false) {
     if (!Number.isFinite(delta) || delta < 0) throw new Error("physics delta 必须为非负有限数");
     for (const r of this.records) r.base.copy(r.node.quaternion);
     for (const s of this.sourceSprings) s.objects.forEach((node, i) => s.base[i].copy(node.quaternion));
@@ -615,7 +624,8 @@ export class ModelPhysics {
       // Keeping the old world-space particles would inject a huge impulse.
       // Scale with the character, and leave ordinary travel/inertia intact.
       const diameter = 2 * this.referenceRadius * scaleOf(this.root);
-      if (!this.needsReset && this.referencePosition.distanceTo(this.previousReferencePosition) > diameter) {
+      if ((!this.needsReset || preserveSpringParticles) && this.referencePosition.distanceTo(this.previousReferencePosition) > diameter) {
+        preserveSpringParticles = false;
         this.needsReset = true;
         this.warmupSteps = 2;
         this.accumulator = 0;
@@ -624,9 +634,11 @@ export class ModelPhysics {
       this.previousReferencePosition.copy(this.referencePosition);
     }
     if (this.needsReset) {
-      for (const r of this.records) {
-        r.anchor.matrix.copy(r.node.matrixWorld); r.anchor.updateMatrixWorld(true);
-        r.joint.reset();
+      if (!preserveSpringParticles) {
+        for (const r of this.records) {
+          r.anchor.matrix.copy(r.node.matrixWorld); r.anchor.updateMatrixWorld(true);
+          r.joint.reset();
+        }
       }
       for (const s of this.sourceSprings) s.binding.reset(0);
       // Settle initial overlap before the first displayed frame; this does not
@@ -645,7 +657,11 @@ export class ModelPhysics {
       r.output.copy(r.node.quaternion);
     }
     for (const s of this.sourceSprings) s.binding.writeSprings();
-    this.root.updateMatrixWorld(true);
+    if (reuseAnimatedMatrices && !this.sourceSprings.length) {
+      // The animation snapshot is still current outside the spring subtrees.
+      // Refresh those subtrees and preserve Three.js update hooks before PostPhysics.
+      this.refreshSpringOutput(this.root);
+    } else this.root.updateMatrixWorld(true);
     for (const r of this.records) r.outputWorld.copy(r.node.matrixWorld);
     if (this.wind) this.meshCloth?.update(delta, this.wind);
     else this.meshCloth?.update(delta);
@@ -659,6 +675,7 @@ export class ModelPhysics {
     this.sourceMagica.length = 0;
     this.magicaMeshes.clear();
     this.records.length = 0;
+    this.springNodes.clear();
     this.springWind.length = 0;
     this.wind = null;
     this.sourceSprings.length = 0;

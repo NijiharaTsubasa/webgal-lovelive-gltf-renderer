@@ -160,6 +160,126 @@ test("tapered edges, planes, panels and collapsed edges have finite contacts", (
   f.sim.destroy();
 });
 
+test("tapered round queries find the deepest contact at each capsule feature", () => {
+  const root = new THREE.Group(), node = new THREE.Object3D();
+  root.add(node);
+  root.position.set(.3, -1.5, 2);
+  root.rotation.set(.8, -.3, .6);
+  root.scale.setScalar(2.5);
+  const physics = { springs: [], colliders: [
+    { shape: "sphere", node: 0, offset: [0, 0, 0], radius: .5 },
+    { shape: "capsule", node: 0, offset: [0, 0, 0], radius: .5, tail: { node: 0, offset: [2, 0, 0] } },
+  ] };
+  const sim = new ModelPhysics(root, [{ physics, resolve: () => node }]);
+  sim.advance(0, () => {});
+  const query = new PhysicsEdgeContact();
+  const cases = [
+    { collider: 0, from: [-1, .25, 0], to: [1, .25, 0], axisX: 0 },
+    { collider: 0, from: [-1, .7, .7], to: [1, .7, .7], axisX: 0, separated: true },
+    { collider: 1, from: [-.25, -1, 0], to: [-.25, 1, 0], axisX: 0 },
+    { collider: 1, from: [2.25, -1, 0], to: [2.25, 1, 0], axisX: 2 },
+    { collider: 1, from: [-1, -1, .2], to: [3, 1, .2] },
+    { collider: 1, from: [-1, .25, 0], to: [3, .25, 0], axisX: 2 },
+    { collider: 1, from: [.25, -1e-7, 4e-8], to: [1.75, 1e-7, 4e-8], radiusB: .05000006 },
+  ];
+  for (const { collider, from, to, axisX, separated = false, radiusB = .65 } of cases) {
+    const scale = root.scale.x;
+    const a = new THREE.Vector3(...from), b = new THREE.Vector3(...to);
+    for (const [start, end, r0, r1] of [[a, b, .05, radiusB], [b, a, radiusB, .05]]) {
+      const worldStart = root.localToWorld(start.clone()), worldEnd = root.localToWorld(end.clone());
+      const contact = query.query(worldStart, worldEnd, r0 * scale, r1 * scale, sim.colliders[collider]);
+      assert.ok(contact.t > 0 && contact.t < 1, `${from} → ${to}: t=${contact.t}`);
+      assert.deepEqual(contact.point, worldStart.clone().lerp(worldEnd, contact.t));
+      const localPoint = start.clone().lerp(end, contact.t);
+      const radial = localPoint.clone().sub(new THREE.Vector3(axisX ?? localPoint.x, 0, 0));
+      const distance = (radial.length() - .5 - THREE.MathUtils.lerp(r0, r1, contact.t)) * scale;
+      assert.ok(Math.abs(contact.distance - distance) < 1e-12);
+      assert.equal(contact.distance > 0, separated);
+      // An interior minimum balances the change in axis distance against
+      // the linear change in the edge radius.
+      const distanceSlope = radial.clone().normalize().dot(end.clone().sub(start));
+      assert.ok(Math.abs(distanceSlope - (r1 - r0)) < 1e-12);
+      const normal = radial.multiplyScalar(scale).applyQuaternion(root.quaternion);
+      if (!separated) normal.normalize();
+      assert.ok(contact.normal.distanceTo(normal) < 1e-7);
+    }
+  }
+  sim.destroy();
+});
+
+test("round edge queries handle a collapsed capsule, a collapsed edge, and a steep taper", () => {
+  const root = new THREE.Group();
+  const physics = { springs: [], colliders: [
+    { shape: "capsule", node: 0, offset: [0, 0, 0], radius: .5, tail: { node: 0, offset: [0, 0, 0] } },
+  ] };
+  const sim = new ModelPhysics(root, [{ physics, resolve: () => root }]);
+  sim.advance(0, () => {});
+  const query = new PhysicsEdgeContact(), origin = new THREE.Vector3();
+  const a = new THREE.Vector3(-1, 0, 0), b = new THREE.Vector3(1, 0, 0);
+  const collider = sim.colliders[0];
+  const center = query.query(a, b, .1, .1, collider);
+  assert.equal(center.t, .5);
+  assert.equal(center.distance, -.6);
+  assert.ok(center.normal.distanceTo(new THREE.Vector3(0, 0, 1)) < 1e-12);
+
+  const collapsed = query.query(origin, origin, .1, .25, collider);
+  assert.equal(collapsed.t, 1);
+  assert.equal(collapsed.distance, -.75);
+  assert.ok(collapsed.normal.toArray().every(Number.isFinite));
+
+  const steep = query.query(a, b, .1, 3, collider);
+  assert.equal(steep.t, 1);
+  assert.equal(steep.distance, -2.5);
+  sim.destroy();
+});
+
+test("round edge queries distinguish tangency, clearance, and broad-phase rejection", () => {
+  const root = new THREE.Group();
+  const physics = { springs: [], colliders: [
+    { shape: "sphere", node: 0, offset: [0, 0, 0], radius: .5 },
+    { shape: "capsule", node: 0, offset: [0, -.5, 0], radius: .5, tail: { node: 0, offset: [0, .5, 0] } },
+  ] };
+  const sim = new ModelPhysics(root, [{ physics, resolve: () => root }]);
+  sim.advance(0, () => {});
+  const query = new PhysicsEdgeContact(), a = new THREE.Vector3(), b = new THREE.Vector3();
+  for (const collider of sim.colliders) {
+    // The edge touches at its midpoint exactly on the broad-phase boundary.
+    const tangent = query.query(a.set(-1, 0, .625), b.set(1, 0, .625), .125, .125, collider);
+    assert.equal(tangent.distance, 0);
+    assert.equal(tangent.t, .5);
+    assert.ok(tangent.normal.toArray().every(Number.isFinite));
+    const clear = query.query(a.set(-1, .6, .62), b.set(1, .6, .62), .125, .125, collider);
+    const axisY = collider.shape.type === "capsule" ? .5 : 0;
+    assert.ok(clear.distance > 0);
+    assert.ok(Math.abs(clear.distance - (Math.hypot(.6 - axisY, .62) - .625)) < 1e-12);
+    const outside = query.query(a.set(-1, 1.25, 0), b.set(1, 1.25, 0), .125, .125, collider);
+    assert.equal(outside.distance, Infinity);
+  }
+  sim.destroy();
+});
+
+test("inside round colliders keep their signed containment distance and inward normal", () => {
+  const root = new THREE.Group();
+  const physics = { springs: [], colliders: [
+    { shape: "sphere", node: 0, offset: [0, 0, 0], radius: .5 },
+    { shape: "capsule", node: 0, offset: [0, -.5, 0], radius: .5, tail: { node: 0, offset: [0, .5, 0] } },
+  ] };
+  const sim = new ModelPhysics(root, [{ physics, resolve: () => root }]);
+  sim.advance(0, () => {});
+  const query = new PhysicsEdgeContact(), a = new THREE.Vector3(), b = new THREE.Vector3();
+  for (const collider of sim.colliders) {
+    collider.shape.inside = true;
+    const contained = query.query(a.set(.125, 0, 0), b.set(.25, 0, 0), .125, .125, collider);
+    assert.equal(contained.distance, .125);
+    assert.equal(contained.t, 1);
+    const protruding = query.query(a, b.set(.6, 0, 0), .125, .125, collider);
+    assert.equal(protruding.distance, .375 - .6);
+    assert.equal(protruding.t, 1);
+    assert.ok(protruding.normal.distanceTo(new THREE.Vector3(-1, 0, 0)) < 1e-12);
+  }
+  sim.destroy();
+});
+
 test("a narrow finite panel crossing between sample locations still collides", () => {
   const root = new THREE.Group(), bone = new THREE.Object3D(), panel = new THREE.Object3D();
   panel.position.x = .1234567; root.add(bone, panel);

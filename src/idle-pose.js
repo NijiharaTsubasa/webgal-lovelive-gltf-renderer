@@ -38,6 +38,7 @@ export class IdlePose {
     }
     this.root = root;
     this.scale = humanoidScale;
+    this.appliedRotation = new THREE.Quaternion();
     root.updateMatrixWorld(true);
     const worldInverse = root.matrixWorld.clone().invert();
     this.targets = pose.tracks.flatMap((track) => {
@@ -67,7 +68,8 @@ export class IdlePose {
 
   apply() {
     for (const target of this.targets) {
-      target.node.quaternion.copy(target.rotation).multiply(target.delta).normalize();
+      this.appliedRotation.copy(target.rotation).multiply(target.delta).normalize();
+      if (!target.node.quaternion.equals(this.appliedRotation)) target.node.quaternion.copy(this.appliedRotation);
       if (target.translation) {
         target.node.position.copy(target.translation).multiplyScalar(this.scale)
           .add(target.referenceModelPosition)

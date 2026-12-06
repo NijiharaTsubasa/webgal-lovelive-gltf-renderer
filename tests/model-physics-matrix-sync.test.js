@@ -61,6 +61,44 @@ test('physics synchronized steps match forced ancestor refresh with moving paren
   fast.sim.destroy(); refreshed.sim.destroy();
 });
 
+test('advance reuses animated matrices while publishing complete poses to PostPhysics and at frame end', () => {
+  class FullRefreshPhysics extends ModelPhysics {
+    refreshSpringOutput() { this.root.updateMatrixWorld(true); }
+  }
+  const cached = fixture(), full = fixture(false, FullRefreshPhysics);
+  for (const f of [cached, full]) {
+    f.mesh.matrixAutoUpdate = false;
+    f.nodes[2].add(f.mesh);
+    f.sim.advance(0, () => {});
+    f.bodyCompositions = 0;
+    const compose = f.body.matrix.compose;
+    f.body.matrix.compose = function (...args) {
+      f.bodyCompositions++;
+      return compose.apply(this, args);
+    };
+  }
+  const deltas = [.05, 1 / 120, 1 / 120, .25, 1 / 60];
+  for (let i = 0; i < deltas.length; i++) {
+    const callbackSnapshots = [[], []];
+    for (const [index, f] of [cached, full].entries()) {
+      f.sim.advance(deltas[i], (_dt, remaining) => {
+        animate(f, i + remaining);
+        f.body.position.x += .03;
+        f.mesh.matrix.makeTranslation(0, .03 * i, 0);
+        if (i === 2) f.chest.add(f.mesh);
+      }, () => {
+        callbackSnapshots[index].push(snapshot(f));
+        assert.deepEqual(f.mesh.bindMatrixInverse.toArray(), f.mesh.matrixWorld.clone().invert().toArray());
+        f.chest.rotation.x += .02;
+      });
+    }
+    assert.deepEqual(callbackSnapshots[0], callbackSnapshots[1], `PostPhysics frame ${i}`);
+    assert.deepEqual(snapshot(cached), snapshot(full), `published frame ${i}`);
+  }
+  assert.equal(full.bodyCompositions - cached.bodyCompositions, 6, 'one unaffected matrix composition removed per tick');
+  cached.sim.destroy(); full.sim.destroy();
+});
+
 test('public physics methods refresh changed ancestors and preserve SkinnedMesh bind updates', () => {
   for (const method of ['updateColliders', 'step', 'solveCollisionEdges', 'syncPose', 'update']) {
     const lazy = fixture(), flushed = fixture();

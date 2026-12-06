@@ -1,5 +1,30 @@
 import * as THREE from "three";
 
+function separated(a, b, start, end, padding) {
+  return Math.max(a, b) < Math.min(start, end) - padding || Math.min(a, b) > Math.max(start, end) + padding;
+}
+
+// Minimize |offset + velocity * t| - radiusDelta * t on a single round feature.
+function closestParameter(offset, velocity, radiusDelta, lo, hi) {
+  const speedSquared = velocity.lengthSq();
+  if (speedSquared === 0 && radiusDelta === 0) return lo === 0 ? 0 : THREE.MathUtils.clamp(.5, lo, hi);
+  const speed = Math.sqrt(speedSquared);
+  if (radiusDelta >= speed) return hi;
+  if (radiusDelta <= -speed) return lo;
+
+  // The tangential offset at the minimum follows from setting the derivative
+  // of the distance equal to the radius slope. The cross product gives its
+  // perpendicular distance without subtracting nearly equal squared lengths.
+  const closest = -offset.dot(velocity) / speedSquared;
+  if (radiusDelta === 0) return THREE.MathUtils.clamp(closest, lo, hi);
+  const crossX = offset.y * velocity.z - offset.z * velocity.y;
+  const crossY = offset.z * velocity.x - offset.x * velocity.z;
+  const crossZ = offset.x * velocity.y - offset.y * velocity.x;
+  const crossLength = Math.sqrt(crossX * crossX + crossY * crossY + crossZ * crossZ);
+  const shift = crossLength * radiusDelta / (speedSquared * Math.sqrt((speed - radiusDelta) * (speed + radiusDelta)));
+  return THREE.MathUtils.clamp(closest + shift, lo, hi);
+}
+
 /** Find the deepest contact of a tapered segment using the collider query API. */
 export class PhysicsEdgeContact {
   constructor() {
@@ -18,18 +43,20 @@ export class PhysicsEdgeContact {
 
   query(a, b, radiusA, radiusB, collider) {
     const { shape, collider: object } = collider;
-    if (shape.type === "sphere" || shape.type === "capsule") {
+    const type = shape.type;
+    if (type === "sphere" || type === "capsule") {
       this.start.setFromMatrixPosition(object.colliderMatrix);
-      if (shape.type === "capsule") this.end.subVectors(shape.tail, shape.offset).applyMatrix4(object.colliderMatrix);
+      if (type === "capsule") this.end.subVectors(shape.tail, shape.offset).applyMatrix4(object.colliderMatrix);
       else this.end.copy(this.start);
       const padding = shape.radius + Math.max(radiusA, radiusB);
       // Cheap conservative rejection before the continuous contact query.
-      for (const axis of ["x", "y", "z"]) {
-        if (Math.max(a[axis], b[axis]) < Math.min(this.start[axis], this.end[axis]) - padding
-          || Math.min(a[axis], b[axis]) > Math.max(this.start[axis], this.end[axis]) + padding) {
-          this.distance = Infinity; return this;
-        }
+      if (separated(a.x, b.x, this.start.x, this.end.x, padding)
+        || separated(a.y, b.y, this.start.y, this.end.y, padding)
+        || separated(a.z, b.z, this.start.z, this.end.z, padding)) {
+        this.distance = Infinity;
+        return this;
       }
+      if (!shape.inside) return this.queryRound(a, b, radiusA, radiusB, shape, object.colliderMatrix);
     }
     const evaluate = (t) => {
       this.point.copy(a).lerp(b, t);
@@ -62,7 +89,6 @@ export class PhysicsEdgeContact {
         cuts.sort((u, v) => u - v);
       }
     }
-    // Distance to a convex sphere/capsule minus linear radius is convex.
     // Plane distance is linear, so its minimum is one of the endpoints.
     if (shape.type !== "plane") {
       for (let segment = 1; segment < cuts.length; segment++) {
@@ -84,21 +110,76 @@ export class PhysicsEdgeContact {
     if (end < best) { best = end; bestT = 1; }
     this.t = bestT;
     this.distance = evaluate(bestT);
+    if (type === "sphere" || type === "capsule") this.fixRoundNormal(a, b, radiusA + (radiusB - radiusA) * bestT, shape);
+    return this;
+  }
+
+  queryRound(a, b, radiusA, radiusB, shape, matrix) {
+    const radiusDelta = radiusB - radiusA;
+    const direction = this.direction.subVectors(b, a);
+    const offset = this.relative.subVectors(a, this.start);
+    const axis = this.axisA.subVectors(this.end, this.start);
+    const axisLengthSquared = axis.lengthSq();
+    let t;
+    if (axisLengthSquared === 0) {
+      t = closestParameter(offset, direction, radiusDelta, 0, 1);
+    } else {
+      // Follow the collider axis in the edge's direction to order the two
+      // end caps around the cylindrical region.
+      let start = this.start, end = this.end;
+      let projection = offset.dot(axis), projectionRate = direction.dot(axis);
+      if (projectionRate < 0) {
+        start = this.end;
+        end = this.start;
+        axis.negate();
+        projection = axisLengthSquared - projection;
+        projectionRate = -projectionRate;
+      }
+      const enter = projectionRate === 0 ? Number(projection <= 0) : THREE.MathUtils.clamp(-projection / projectionRate, 0, 1);
+      const exit = projectionRate === 0 ? Number(projection < axisLengthSquared) : THREE.MathUtils.clamp((axisLengthSquared - projection) / projectionRate, 0, 1);
+      let best = Infinity;
+      if (enter > 0) {
+        offset.subVectors(a, start);
+        t = closestParameter(offset, direction, radiusDelta, 0, enter);
+        best = this.point.copy(offset).addScaledVector(direction, t).length() - radiusDelta * t;
+      }
+      if (exit > enter) {
+        // A cross product with the unit axis preserves transverse lengths.
+        axis.multiplyScalar(1 / Math.sqrt(axisLengthSquared));
+        offset.subVectors(a, start).cross(axis);
+        const radialDirection = this.axisB.crossVectors(direction, axis);
+        const bodyT = closestParameter(offset, radialDirection, radiusDelta, enter, exit);
+        const distance = this.point.copy(offset).addScaledVector(radialDirection, bodyT).length() - radiusDelta * bodyT;
+        if (distance < best) { best = distance; t = bodyT; }
+      }
+      if (exit < 1) {
+        offset.subVectors(a, end);
+        const endT = closestParameter(offset, direction, radiusDelta, exit, 1);
+        const distance = this.point.copy(offset).addScaledVector(direction, endT).length() - radiusDelta * endT;
+        if (distance < best) t = endT;
+      }
+    }
+    this.t = t;
+    this.point.copy(a).lerp(b, t);
+    const radius = radiusA + radiusDelta * t;
+    this.distance = shape.calculateCollision(matrix, this.point, radius, this.normal);
+    this.fixRoundNormal(a, b, radius, shape);
+    return this;
+  }
+
+  fixRoundNormal(a, b, radius, shape) {
     // At the center of a round collider either side is geometrically valid.
     // Choose a direction perpendicular to the edge, not along it.
-    if (shape.type === "sphere" || shape.type === "capsule") {
+    if (Math.abs(this.distance + shape.radius + radius) < 1e-8 * Math.max(1, shape.radius)) {
       this.direction.subVectors(b, a).normalize();
-      const radius = radiusA + (radiusB - radiusA) * bestT;
-      if (Math.abs(this.distance + shape.radius + radius) < 1e-8 * Math.max(1, shape.radius)
-        && Math.abs(this.normal.dot(this.direction)) > .999999) {
-        this.point.set(Math.abs(this.direction.z) < .8 ? 0 : 1, 0, Math.abs(this.direction.z) < .8 ? 1 : 0);
-        this.normal.copy(this.point).addScaledVector(this.direction, -this.point.dot(this.direction)).normalize();
+      if (Math.abs(this.normal.dot(this.direction)) > .999999) {
+        const tangent = this.relative.set(Math.abs(this.direction.z) < .8 ? 0 : 1, 0, Math.abs(this.direction.z) < .8 ? 1 : 0);
+        this.normal.copy(tangent).addScaledVector(this.direction, -tangent.dot(this.direction)).normalize();
         if (shape.type === "capsule") {
-          this.point.subVectors(this.end, this.start).normalize().cross(this.direction);
-          if (this.point.lengthSq() > 1e-12) this.normal.copy(this.point).normalize();
+          tangent.subVectors(this.end, this.start).normalize().cross(this.direction);
+          if (tangent.lengthSq() > 1e-12) this.normal.copy(tangent).normalize();
         }
       }
     }
-    return this;
   }
 }
