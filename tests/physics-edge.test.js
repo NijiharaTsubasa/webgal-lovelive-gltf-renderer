@@ -58,6 +58,36 @@ test("symmetric center contacts choose a feasible tangent rather than stretching
   f.sim.destroy();
 });
 
+test("a serial spring chain settles while both its segment and tips collide", () => {
+  const root = new THREE.Group();
+  const upper = new THREE.Object3D(), lower = new THREE.Object3D(), collider = new THREE.Object3D();
+  root.add(upper, collider);
+  upper.add(lower);
+  lower.position.y = -.2;
+  collider.position.set(.04, -.31, .035);
+  const nodes = [upper, lower, collider];
+  const physics = {
+    colliders: [{ node: 2, shape: "sphere", radius: .07, offset: [0, 0, 0] }],
+    springs: [0, 1].map(node => ({ node, tail: [0, -.2, 0], radius: .015,
+      stiffness: .16, damping: .58, gravity: [0, -.04, 0], colliders: [0] })),
+    collisionEdges: [{ springs: [0, 1], colliders: [0] }],
+  };
+  const sim = new ModelPhysics(root, [{ physics, resolve: i => nodes[i] }]);
+  const query = new PhysicsEdgeContact();
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), previous = new THREE.Vector3();
+  for (let frame = 0; frame < 180; frame++) {
+    sim.advance(1 / 60, () => {});
+    upper.localToWorld(a.set(0, -.2, 0));
+    lower.localToWorld(b.set(0, -.2, 0));
+    if (frame >= 150) {
+      assert.ok(b.distanceTo(previous) < .00005, "the resting tip keeps moving");
+      assert.ok(query.query(a, b, .015, .015, sim.colliders[0]).distance > -.0001);
+    }
+    previous.copy(b);
+  }
+  sim.destroy();
+});
+
 test("ring edges settle, survive loops, and remain inexpensive at production-sized counts", () => {
   const root = new THREE.Group(), body = new THREE.Object3D(); body.position.y = -1;
   const bones = Array.from({ length: 8 }, (_, i) => {

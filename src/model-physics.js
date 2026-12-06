@@ -308,7 +308,9 @@ export class ModelPhysics {
       for (const edge of physics.collisionEdges ?? []) {
         const records = edge.springs.map((i) => springs[i]);
         if (records.includes(null)) continue;
-        this.collisionEdges.push({ records, colliders: edge.colliders.map((i) => this.colliders.find((r) => r.collider === colliders[i])) });
+        const [left, right] = records;
+        const ancestor = withinRoot(left.node, right.node) ? 0 : withinRoot(right.node, left.node) ? 1 : -1;
+        this.collisionEdges.push({ records, ancestor, colliders: edge.colliders.map((i) => this.colliders.find((r) => r.collider === colliders[i])) });
       }
       // Source-faithful UnityChan SpringBone (physics.source.unitySpringBone): the game's own parameters and
       // algorithm, simulated in Unity space and bound to this skeleton by its rest pose.
@@ -533,6 +535,7 @@ export class ModelPhysics {
     const a = new THREE.Vector3(), b = new THREE.Vector3(), origin = new THREE.Vector3();
     const axis = new THREE.Vector3(), tangent = new THREE.Vector3(), desired = new THREE.Vector3();
     const rotation = new THREE.Quaternion(), parentRotation = new THREE.Quaternion();
+    const gradients = [new THREE.Vector3(), new THREE.Vector3()];
     const changed = new Set();
     for (let iteration = 0; iteration < 8; iteration++) {
       let touching = false;
@@ -546,7 +549,33 @@ export class ModelPhysics {
         const contact = this.edgeContact.query(a, b, ra, rb, collider);
         if (contact.distance >= -1e-6 * Math.max(1e-3, a.distanceTo(b))) continue;
         touching = true;
-        const weights = [1 - contact.t, contact.t], tangents = [];
+      const weights = [1 - contact.t, contact.t];
+      if (edge.ancestor !== -1) {
+        // A serial chain's upstream bone moves both endpoints. Compute its
+        // angular correction at the weighted contact, rather than counting
+        // the two endpoints as independent particles.
+        const endpoints = [a, b];
+        edge.records.forEach((r, i) => {
+          origin.setFromMatrixPosition(r.node.matrixWorld);
+          const point = i === edge.ancestor ? tangent.copy(a).lerp(b, contact.t) : endpoints[i];
+          gradients[i].copy(point).sub(origin).cross(contact.normal);
+          if (i !== edge.ancestor) gradients[i].multiplyScalar(weights[i]);
+        });
+        const denominator = gradients[0].lengthSq() + gradients[1].lengthSq();
+        if (denominator < 1e-12) continue;
+        for (const i of [edge.ancestor, 1 - edge.ancestor]) {
+          const r = edge.records[i], gradient = gradients[i];
+          const length = gradient.length();
+          if (length === 0) continue;
+          if (r.node.parent) r.node.parent.getWorldQuaternion(parentRotation); else parentRotation.identity();
+          gradient.multiplyScalar(1 / length).applyQuaternion(parentRotation.invert());
+          rotation.setFromAxisAngle(gradient, Math.atan(-contact.distance * length / denominator));
+          r.node.quaternion.premultiply(rotation).normalize();
+          r.node.updateWorldMatrix(false, true); changed.add(r);
+        }
+        continue;
+      }
+      const tangents = [];
         let denominator = 0;
         edge.records.forEach((r, i) => {
           origin.setFromMatrixPosition(r.node.matrixWorld);
