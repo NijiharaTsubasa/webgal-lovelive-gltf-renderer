@@ -96,6 +96,8 @@ test("a frame-sized whole-character teleport settles springs at the new pose", (
   for (const scale of [.01, 1, 100]) {
     const live = make(scale), fresh = make(scale);
     let resets = 0;
+    let clothResets = 0;
+    live.sim.meshCloth = { reset: () => { clothResets++; }, update() {}, beforeAnimation() {}, destroy() {} };
     const reset = live.sim.records[0].joint.reset.bind(live.sim.records[0].joint);
     live.sim.records[0].joint.reset = () => { resets++; reset(); };
     live.sim.advance(0, () => {});
@@ -106,6 +108,7 @@ test("a frame-sized whole-character teleport settles springs at the new pose", (
     live.sim.advance(.01, () => {});
     live.sim.advance(.02, () => { live.hips.position.z += 12; });
     assert.equal(resets, 1, `teleport at scale ${scale} must not become a physical impulse`);
+    assert.equal(clothResets, 1);
     assert.ok(Math.abs(live.sim.frameAccumulator - (.03 - 1 / 60)) < 1e-10,
       'Teleport recovery must retain fractional animation time');
     fresh.hips.position.copy(live.hips.position);
@@ -116,6 +119,7 @@ test("a frame-sized whole-character teleport settles springs at the new pose", (
     assert.equal(steps, 1);
     live.sim.advance(.12, () => { live.hips.position.z -= 12; });
     assert.equal(resets, 2, `a teleport at scale ${scale} must also reset during a long frame`);
+    assert.equal(clothResets, 2);
     assert.equal(live.sim.frameAccumulator, 0);
     live.sim.destroy(); fresh.sim.destroy();
   }
@@ -211,7 +215,7 @@ test("background discontinuity preserves elapsed animation time and settles at t
   sim.destroy();
 });
 
-test("repeated long frames do not restart the thirty-step settling loop", () => {
+test("repeated long frames skip stale physics steps while advancing animation", () => {
   const f = fixture(), sim = f.create();
   sim.advance(0, () => {});
   let steps = 0, time = 0;
@@ -219,7 +223,7 @@ test("repeated long frames do not restart the thirty-step settling loop", () => 
   sim.step = () => { steps += 1; step(); };
   for (let i = 0; i < 5; i += 1) sim.advance(.2, (dt) => { time += dt; });
   assert.equal(time, 1);
-  assert.equal(steps, 10, `long frames must settle in two steps each, not thirty: ${steps}`);
+  assert.equal(steps, 0);
   sim.destroy();
 });
 
@@ -234,6 +238,41 @@ test("intermittent long frames do not restart settled spring motion", () => {
     sim.advance(i % 11 === 10 ? .12 : 1 / 60, () => {});
     assert.ok(tip().distanceTo(settled) < 1e-5, "long frame kicked a resting spring");
   }
+  sim.destroy();
+});
+
+test("a long frame retains physics state unless initialization or reset is pending", () => {
+  const sim = fixture().create(), calls = [];
+  sim.meshCloth = {
+    reset: steps => calls.push(["cloth reset", steps]),
+    beforeAnimation() {}, destroy() {},
+    update: delta => calls.push(["cloth update", delta]),
+  };
+  sim.sourceSprings.push({
+    objects: [], base: [],
+    binding: {
+      reset: () => calls.push("spring reset"),
+      update: () => calls.push("spring step"),
+      writeSprings() {},
+    },
+  });
+  sim.sourceMagica.push({
+    teams: [{}], restore() {}, destroy() {},
+    reset: () => calls.push("magica reset"),
+    update: delta => calls.push(["magica update", delta]),
+  });
+  sim.advance(.12, () => {});
+  const initialization = [["cloth reset", 2], "magica reset", "spring reset", "spring step", "spring step",
+    ["cloth update", 0], ["magica update", 0]];
+  assert.deepEqual(calls, initialization);
+  calls.length = 0;
+  sim.advance(.12, () => {});
+  assert.deepEqual(calls, [["cloth update", 0], ["magica update", 0]]);
+  sim.reset();
+  assert.deepEqual(calls.slice(2), [["cloth reset", 30], "magica reset"]);
+  calls.length = 0;
+  sim.advance(.12, () => {});
+  assert.deepEqual(calls, initialization);
   sim.destroy();
 });
 

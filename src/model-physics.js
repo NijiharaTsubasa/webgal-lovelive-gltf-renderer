@@ -379,7 +379,7 @@ export class ModelPhysics {
     const tick = (dt, secondsBeforeFrameEnd = 0) => {
       this.beforeAnimation();
       animate(dt, secondsBeforeFrameEnd);
-      this.update(dt, false, true);
+      this.update(dt, true);
       afterPhysics();
       this.stepSourceMagica(dt);
       this.syncPose();
@@ -390,16 +390,15 @@ export class ModelPhysics {
       this.frameAccumulator = 0;
       return;
     }
-    // A suspended/background frame is a discontinuity, not hundreds of stale
-    // collision steps. Preserve animation time and settle at its new pose.
+    // Advance animation across a frame gap and reuse the last physical state.
+    // update() still detects whole-character teleports and settles at the new pose.
     if (delta > .1) {
       this.beforeAnimation();
       animate(delta + this.frameAccumulator, 0);
-      // Keep settled spring particles across a frame gap. Two steps retain
-      // the recovery budget for Jolt's transported bounds and contacts.
-      const preserveSpringParticles = !this.needsReset;
-      this.reset(2);
-      this.update(0, preserveSpringParticles, true);
+      if (this.needsReset) this.reset(2);
+      this.accumulator = 0;
+      this.frameAccumulator = 0;
+      this.update(0, true);
       afterPhysics();
       this.stepSourceMagica(0);
       this.syncPose();
@@ -611,7 +610,7 @@ export class ModelPhysics {
     for (const r of changed) this.syncRecord(r, true);
   }
 
-  update(delta, preserveSpringParticles = false, reuseAnimatedMatrices = false) {
+  update(delta, reuseAnimatedMatrices = false) {
     if (!Number.isFinite(delta) || delta < 0) throw new Error("physics delta 必须为非负有限数");
     for (const r of this.records) r.base.copy(r.node.quaternion);
     for (const s of this.sourceSprings) s.objects.forEach((node, i) => s.base[i].copy(node.quaternion));
@@ -624,8 +623,7 @@ export class ModelPhysics {
       // Keeping the old world-space particles would inject a huge impulse.
       // Scale with the character, and leave ordinary travel/inertia intact.
       const diameter = 2 * this.referenceRadius * scaleOf(this.root);
-      if ((!this.needsReset || preserveSpringParticles) && this.referencePosition.distanceTo(this.previousReferencePosition) > diameter) {
-        preserveSpringParticles = false;
+      if (!this.needsReset && this.referencePosition.distanceTo(this.previousReferencePosition) > diameter) {
         this.needsReset = true;
         this.warmupSteps = 2;
         this.accumulator = 0;
@@ -634,11 +632,9 @@ export class ModelPhysics {
       this.previousReferencePosition.copy(this.referencePosition);
     }
     if (this.needsReset) {
-      if (!preserveSpringParticles) {
-        for (const r of this.records) {
-          r.anchor.matrix.copy(r.node.matrixWorld); r.anchor.updateMatrixWorld(true);
-          r.joint.reset();
-        }
+      for (const r of this.records) {
+        r.anchor.matrix.copy(r.node.matrixWorld); r.anchor.updateMatrixWorld(true);
+        r.joint.reset();
       }
       for (const s of this.sourceSprings) s.binding.reset(0);
       // Settle initial overlap before the first displayed frame; this does not

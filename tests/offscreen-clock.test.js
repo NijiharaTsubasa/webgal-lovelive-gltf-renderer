@@ -35,7 +35,7 @@ test('non-finite clocks fail before mutating blink or animation; disposed actors
   assert.deepEqual(calls, []);
 });
 
-test('offscreen reaches the existing two-step recovery without losing animation time', () => {
+test('offscreen skips stale physics steps without losing animation time', () => {
   const root = new THREE.Group(), bone = new THREE.Object3D();
   root.add(bone);
   const physics = new ModelPhysics(root, [{ physics: { colliders: [], springs: [{
@@ -53,7 +53,7 @@ test('offscreen reaches the existing two-step recovery without losing animation 
     actor.update(5);
     assert.ok(Math.abs(time - 5.255) < 1e-12);
     assert.equal(poses, 2);
-    assert.equal(steps, 4);
+    assert.equal(steps, 0);
     assert.equal(physics.frameAccumulator, 0);
   } finally { physics.destroy(); }
 });
