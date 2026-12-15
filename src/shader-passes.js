@@ -127,6 +127,13 @@ export function sectionNamesForPosition(value) {
   return Array.isArray(value) ? value : [value];
 }
 
+export function isParameterizedPassObject(object) {
+  for (let current = object; current; current = current.parent) {
+    if (current.userData?.__parameterizedPassObject) return true;
+  }
+  return false;
+}
+
 export function createDefaultPassObject(mesh, material, passId) {
   const object = mesh.clone();
   object.name = `${mesh.name || "mesh"}_${passId}`;

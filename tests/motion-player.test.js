@@ -3,6 +3,7 @@ import test from "node:test";
 import * as THREE from "three";
 
 import { MotionPlayer, validatePoseSlots } from "../src/motion-player.js";
+import { realizeMaterialPass } from "../src/shader-passes.js";
 
 function clip(id, tracks) {
   return { id, tracks };
@@ -288,6 +289,49 @@ test("group tracks resolve the original glTF node name retained by GLTFLoader", 
   assert.equal(player.groupTrackResolvedCount, 1);
   player.update(0);
   assert.equal(face.morphTargetInfluences[0], 0.25);
+});
+
+test("group tracks drive the original mesh with additional shader passes present", () => {
+  const root = new THREE.Group();
+  const face = new THREE.Mesh();
+  face.name = "face_Base_obj_Renderer";
+  face.userData.name = "face_Base_obj Renderer";
+  face.morphTargetDictionary = { mouth_a: 0 };
+  face.morphTargetInfluences = [0.4];
+  root.add(face);
+
+  const { objects: [pass] } = realizeMaterialPass(face, "fixture", face.material,
+    { id: "Outline", renderState: {} }, {}, [], 1, false, { defaultPassObjects: [] });
+  const passChild = face.clone();
+  pass.add(passChild);
+  assert.equal(pass.userData.name, face.userData.name);
+  assert.equal(passChild.userData.name, face.userData.name);
+
+  const motion = groupMotion();
+  motion.program.layers[0].states[0].loop = false;
+  const [track] = motion.clips[0].groupTracks;
+  track.node = face.userData.name;
+  track.values = [-0.3, 1.25];
+  const player = new MotionPlayer(root, 1, motion, "garupa", "garupa");
+  assert.equal(player.groupTrackDeclaredCount, 1);
+  assert.equal(player.groupTrackResolvedCount, 1);
+
+  player.update(0);
+  assert.equal(face.morphTargetInfluences[0], -0.3);
+  assert.equal(pass.morphTargetInfluences[0], 0.4);
+  pass.onBeforeRender();
+  assert.equal(pass.morphTargetInfluences[0], -0.3);
+
+  player.update(1);
+  assert.equal(face.morphTargetInfluences[0], 1.25);
+  pass.onBeforeRender();
+  assert.equal(pass.morphTargetInfluences[0], 1.25);
+  assert.equal(passChild.morphTargetInfluences[0], 0.4);
+
+  player.dispose();
+  assert.equal(face.morphTargetInfluences[0], 0.4);
+  pass.onBeforeRender();
+  assert.equal(pass.morphTargetInfluences[0], 0.4);
 });
 
 test("group tracks do not select sanitized aliases or ambiguous original names", () => {

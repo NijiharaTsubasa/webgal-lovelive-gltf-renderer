@@ -1,5 +1,6 @@
 import { validateExpressionDefinitions } from "./model-manifest.js";
 import { readonlySnapshot } from "./runtime-snapshot.js";
+import { isParameterizedPassObject } from "./shader-passes.js";
 
 const gltfBindings = new WeakMap();
 const DEFAULT_TRANSITION_SECONDS = 0.2;
@@ -34,13 +35,6 @@ function unit(value, label) {
 function object(value, label) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label}: 必须是对象`);
 }
-function isPassObject(candidate) {
-  for (let current = candidate; current; current = current.parent) {
-    if (current.userData?.__parameterizedPassObject) return true;
-  }
-  return false;
-}
-
 // One original GLTF node can contain several primitives; bind all of them.
 function resolveMorphMap(root, map, source) {
   const result = new Map();
@@ -48,14 +42,14 @@ function resolveMorphMap(root, map, source) {
     const matches = [];
     root.traverse((candidate) => {
       const binding = gltfBindings.get(candidate);
-      if (!isPassObject(candidate) && binding?.isNode && binding.name === nodeName
+      if (!isParameterizedPassObject(candidate) && binding?.isNode && binding.name === nodeName
           && (source === undefined || binding.source === source)) matches.push(candidate);
     });
     if (matches.length !== 1) throw new Error(`Morph 节点 ${nodeName} 必须唯一命中，实际 ${matches.length}`);
     const node = matches[0];
     const primitives = [];
     const collect = (candidate) => {
-      if (isPassObject(candidate)) return;
+      if (isParameterizedPassObject(candidate)) return;
       const binding = gltfBindings.get(candidate);
       if (candidate !== node && binding?.isNode) return;
       if (binding?.isPrimitive) primitives.push(candidate);

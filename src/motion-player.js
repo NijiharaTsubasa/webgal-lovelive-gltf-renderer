@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { readonlySnapshot } from "./runtime-snapshot.js";
+import { isParameterizedPassObject } from "./shader-passes.js";
 
 const quaternionA = new THREE.Quaternion();
 const quaternionC = new THREE.Quaternion();
@@ -149,7 +150,7 @@ export class MotionPlayer {
         else objectsByName.set(name, [object]);
       }
       const gltfName = object.userData?.name || object.name;
-      if (gltfName) {
+      if (gltfName && !isParameterizedPassObject(object)) {
         const list = gltfNodesByName.get(gltfName);
         if (list) list.push(object);
         else gltfNodesByName.set(gltfName, [object]);
