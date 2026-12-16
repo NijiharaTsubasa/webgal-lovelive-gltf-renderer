@@ -97,7 +97,7 @@ export class OffscreenCharacter {
 
   /** Readiness checks must not compile, render, or advance the actor. */
   get isUsable() {
-    return !this.disposed && this.prepared === true && !this.surface?.disposed
+    return !this.disposed && this.prepared === true && !this.surface?.disposed && !this.posePreparation
       && !this.renderer.getContext().isContextLost();
   }
 
@@ -147,6 +147,8 @@ export class OffscreenCharacter {
   }
 
   async prepareFrameResources() {
+    if (this.disposed) return;
+    if (this.posePreparation) await this.posePreparation;
     if (this.disposed) return;
     if (this.renderer.getContext?.().isContextLost()) throw new Error('Character WebGL context is lost');
     this.applyHostInputs();
@@ -200,6 +202,26 @@ export class OffscreenCharacter {
   }
 
   setFocus(value) { this.character.setFocus(value); }
+
+  getLive2DPoseData() { return this.character.getLive2DPoseData(); }
+
+  setLive2DPoseParameters(to, from, mix) {
+    if (this.disposed || !this.character.parameterRuntime) return;
+    const preparation = this.character.setLive2DPoseParameters(to, from, mix);
+    if (!to) {
+      this.posePreparation = null;
+      this.lastPosePreparation = null;
+      return;
+    }
+    if (!preparation || preparation === this.posePreparation || preparation === this.lastPosePreparation) return;
+    this.lastPosePreparation = preparation;
+    this.posePreparation = preparation;
+    const settled = () => {
+      if (this.posePreparation === preparation) this.posePreparation = null;
+    };
+    preparation.then(settled, () => {});
+    return preparation;
+  }
 
   async setExpression(name) {
     const generation = ++this.expressionGeneration;

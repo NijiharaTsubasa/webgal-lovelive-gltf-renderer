@@ -62,6 +62,12 @@ export class CharacterRenderer {
     this.parameterFaceGeneration = 0;
     this.parameterExpressionGeneration = 0;
     this.parameterFaceActive = false;
+    this.parameterFaceRequested = false;
+    this.parameterFaceForPose = false;
+    this.parameterFaceAdapter = null;
+    this.parameterFacePreparation = null;
+    this.parameterPose = null;
+    this.parameterPoseBody = null;
     this.shaderScope = null;
     this.renderProfileScope = null;
     this.frameDelta = 0;
@@ -100,36 +106,95 @@ export class CharacterRenderer {
   expressionAdapterContext() {
     return { THREE, root: this.root, parts: this.parts,
       resolveNode: (role, name) => this.behaviors.resolveNode(role, name),
+      getPoseParameterRanges: ids => Object.fromEntries(ids.flatMap(id => {
+        const range = this.parameterPlayer?.store.ranges[id];
+        return range ? [[id, { ...range }]] : [];
+      })),
       getShaderRuntimes: shaders.getShaderRuntimes };
+  }
+
+  prepareParameterFaceAdapter() {
+    if (this.parameterFacePreparation) return this.parameterFacePreparation;
+    const root = this.root;
+    if (!root) return;
+    const generation = this.generation;
+    this.parameterFacePreparation = Promise.resolve(this.parameterAdapters?.factory(this.motionGroup)).then(factory => {
+      if (generation !== this.generation || !factory) return;
+      this.focusAdapter?.restore();
+      this.parameterFaceAdapter = factory(this.expressionAdapterContext());
+    }).catch(error => {
+      if (generation !== this.generation) return;
+      this.parameterFacePreparation = null;
+      throw error;
+    });
+    return this.parameterFacePreparation;
   }
 
   async setParameterFace(active) {
     const generation = ++this.parameterFaceGeneration;
-    const root = this.root;
     if (!active) {
-      this.parameterFaceActive = false;
-      this.setExternalExpressionDriver(null);
+      this.parameterFaceRequested = false;
+      this.syncParameterFace();
       return false;
     }
     this.ensureParameterPlayer();
-    const factory = await this.parameterAdapters?.factory(this.motionGroup);
-    if (generation !== this.parameterFaceGeneration || root !== this.root) return false;
-    if (!factory || !root) {
-      this.setExternalExpressionDriver(null); this.parameterFaceActive = false;
-      return false;
-    }
-    if (this.parameterFaceActive) return true;
-    // Adapter construction captures native geometry/TRS as its underlay.
-    // Release the gaze-only overlay before a new owner captures that state.
-    this.focusAdapter?.restore();
-    const adapter = factory(this.expressionAdapterContext());
-    if (!adapter) return false;
+    await this.prepareParameterFaceAdapter();
+    if (generation !== this.parameterFaceGeneration) return false;
+    this.parameterFaceRequested = true;
+    this.syncParameterFace();
+    return this.parameterFaceActive;
+  }
+
+  syncParameterFace(poseHasFace = false) {
+    this.parameterFaceForPose = poseHasFace;
+    const adapter = this.parameterFaceAdapter;
+    const active = Boolean(adapter && (this.parameterFaceRequested || poseHasFace));
+    if (active === this.parameterFaceActive) return;
+    this.parameterFaceActive = active;
     const player = this.parameterPlayer;
-    this.setExternalExpressionDriver({ beginFrame: () => adapter.restore(),
+    this.setExternalExpressionDriver(active ? {
+      beginFrame: () => adapter.restore(),
       update: delta => adapter.apply(player.parameters, { time: player.time, delta, eyeOpen: player.eyeOpen }),
-      dispose: () => adapter.dispose() });
-    this.parameterFaceActive = true;
-    return true;
+    } : null);
+  }
+
+  async getLive2DPoseData() {
+    if (!this.root || !this.parameterRuntime) return { params: [], parts: [] };
+    const generation = this.generation;
+    const player = this.ensureParameterPlayer();
+    await this.prepareParameterFaceAdapter();
+    if (generation !== this.generation) return { params: [], parts: [] };
+    const params = Object.entries({
+      ...bodyCalibration.ranges,
+      ...this.parameterFaceAdapter?.poseParameterRanges,
+    }).map(([id, range]) => ({
+      id, name: id,
+      ...range,
+      ...(id === 'PARAM_EYE_L_OPEN' || id === 'PARAM_EYE_R_OPEN' ? player.store.ranges[id] : null),
+      value: player.parameters[id],
+    }));
+    return { params, parts: [] };
+  }
+
+  setLive2DPoseParameters(to, from = null, mix = 1) {
+    if (!to) {
+      this.parameterPose = null;
+      return;
+    }
+    const previous = this.parameterPose;
+    const transitioning = mix < 1;
+    if (previous?.to === to && previous.from === from && previous.transitioning === transitioning) {
+      previous.mix = mix;
+    } else {
+      const ids = [...new Set([...Object.keys(transitioning ? from ?? {} : {}), ...Object.keys(to)])];
+      this.parameterPose = { to, from, mix, transitioning, ids,
+        hasBody: ids.some(id => Object.hasOwn(bodyCalibration.ranges, id)) };
+    }
+    this.ensureParameterPlayer();
+    // Body-only poses use the fixed Humanoid mapping without loading a face adapter.
+    if (this.parameterPose.ids.some(id => !Object.hasOwn(bodyCalibration.ranges, id))) {
+      return this.prepareParameterFaceAdapter();
+    }
   }
 
   async selectParameterExpression(entry, url) {
@@ -265,6 +330,13 @@ export class CharacterRenderer {
     if (rememberFace) cleanup(() => this.rememberFace());
     cleanup(() => this.setExternalExpressionDriver(null));
     this.parameterFaceActive = false;
+    this.parameterFaceRequested = false;
+    this.parameterFaceForPose = false;
+    cleanup(() => this.parameterFaceAdapter?.dispose());
+    this.parameterFaceAdapter = null;
+    this.parameterFacePreparation = null;
+    this.parameterPose = null;
+    cleanup(() => this.parameterPoseBody?.restore()); this.parameterPoseBody = null;
     cleanup(() => this.parameterBody?.restore()); this.parameterBody = null;
     cleanup(() => this.parameterPlayer?.dispose()); this.parameterPlayer = null;
     this.parts = [];
@@ -521,6 +593,7 @@ export class CharacterRenderer {
     this.behaviors?.setMotion(null);
     this.motion?.dispose();
     this.motion = null;
+    this.parameterPoseBody?.restore(); this.parameterPoseBody = null;
     this.parameterBody?.restore(); this.parameterBody = null;
     this.parameterPlayer?.setMotion(null);
     if (change.parameterText === undefined) this.parameterPlayer?.resetMotionParameters();
@@ -562,29 +635,44 @@ export class CharacterRenderer {
     this.behaviors?.beforeMotion(step, this.elapsedTime);
     const motionChange = this.applyPendingMotion();
     this.parameterPlayer?.update(step);
-    if (this.parameterPlayer && (this.parameterFaceActive || this.parameterBody)) {
+    const pose = this.motion ? null : this.parameterPose;
+    const faceRanges = this.parameterFaceAdapter?.poseParameterRanges;
+    const poseHasFace = Boolean(faceRanges && pose?.ids.some(id => Object.hasOwn(faceRanges, id)));
+    if (poseHasFace !== this.parameterFaceForPose) this.syncParameterFace(poseHasFace);
+    if (!this.parameterBody && pose?.hasBody) {
+      if (!this.parameterPoseBody) {
+        this.idlePose?.restore();
+        this.parameterPoseBody = new ParameterBodyPose(this.root, this.config.humanoidScale);
+      }
+    } else if (this.parameterPoseBody) {
+      this.parameterPoseBody.restore();
+      this.parameterPoseBody = null;
+    }
+    const body = this.parameterBody ?? this.parameterPoseBody;
+    if (this.parameterPlayer && (this.parameterFaceActive || body)) {
       const parameters = this.parameterPlayer.parameters;
       this.parameterPlayer.parameters = { ...parameters,
         ...(this.parameterFaceActive ? {
           PARAM_EYE_BALL_X: THREE.MathUtils.clamp((parameters.PARAM_EYE_BALL_X ?? 0) + this.focus.x, -1, 1),
           PARAM_EYE_BALL_Y: THREE.MathUtils.clamp((parameters.PARAM_EYE_BALL_Y ?? 0) + this.focus.y, -1, 1),
         } : {}),
-        ...(this.parameterBody ? {
+        ...(body ? {
           PARAM_ANGLE_X: (parameters.PARAM_ANGLE_X ?? 0) + 30 * this.focus.x,
           PARAM_ANGLE_Y: (parameters.PARAM_ANGLE_Y ?? 0) + 30 * this.focus.y,
           PARAM_ANGLE_Z: (parameters.PARAM_ANGLE_Z ?? 0) - 30 * this.focus.x * this.focus.y,
           PARAM_BODY_ANGLE_X: (parameters.PARAM_BODY_ANGLE_X ?? 0) + 10 * this.focus.x,
         } : {}),
       };
+      if (pose) this.parameterPlayer.applyPose(pose, faceRanges, bodyCalibration.ranges);
     }
     this.motion?.update(step);
     this.syncFaceActivity();
-    if (this.parameterBody) this.parameterBody.applyParameters(this.parameterPlayer.parameters);
+    if (body) body.applyParameters(this.parameterPlayer.parameters);
     else if (!this.motion) this.idlePose?.apply();
     for (const { controller } of this.expressionControllers) controller.update(step);
     this.behaviors?.afterMotion();
     this.externalExpressionDriver?.update(step);
-    if (!this.parameterBody) this.focus.apply();
+    if (!body) this.focus.apply();
     return motionChange;
   }
 

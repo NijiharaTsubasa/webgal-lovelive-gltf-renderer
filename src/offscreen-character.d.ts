@@ -46,6 +46,14 @@ export interface CharacterWind {
   hair: number; cloth: number; accessory: number; lift: number;
 }
 export type CharacterWindSampler = (secondsBeforeFrameEnd: number) => CharacterWind | null;
+export interface Live2DPoseParameter {
+  id: string;
+  name: string;
+  min: number;
+  max: number;
+  value: number;
+}
+export type Live2DPoseValues = Record<string, number>;
 export class OffscreenCharacter {
   static create(options: OffscreenCharacterOptions): Promise<OffscreenCharacter>;
   static preload(options: OffscreenCharacterOptions): Promise<void>;
@@ -59,6 +67,8 @@ export class OffscreenCharacter {
   setFocus(value: { x?: number; y?: number; instant?: boolean }): void;
   /** Native: 3d:<encoded eye>/<encoded closed>/<encoded open> or 3d:face/<encoded face>; empty selects the model default. */
   setExpression(name: string): Promise<void>;
+  getLive2DPoseData(): Promise<{ params: Live2DPoseParameter[]; parts: [] }>;
+  setLive2DPoseParameters(to: Live2DPoseValues | null, from?: Live2DPoseValues | null, mix?: number): Promise<void> | void;
   /** Flush pending state and prepare rendering while the host freezes the actor's ticker. */
   prepare(): Promise<void>;
   setBlinkParameters(config: Partial<{ blinkInterval: number; blinkIntervalRandom: number;

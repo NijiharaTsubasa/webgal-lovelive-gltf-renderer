@@ -105,6 +105,60 @@ test('parameter animation retains saved values between queue samples until expli
   assert.equal(player.parameters.PARAM_EYE_L_OPEN, .69);
 });
 
+test('pose editing samples the current parameter frame and preserves native 3D motion', async () => {
+  const scene = new THREE.Scene();
+  const character = new CharacterRenderer({ renderer: {}, scene, camera: new THREE.PerspectiveCamera() });
+  const root = new THREE.Group();
+  const head = new THREE.Bone();
+  head.name = 'Head';
+  root.add(head);
+  scene.add(root);
+  character.root = root;
+  character.config = { humanoidScale: 1 };
+  const frames = [];
+  let restored = 0;
+  character.configureParameterPlayback({ runtime: runtime(), adapters: {
+    factory: async () => context => ({
+      poseParameterRanges: context.getPoseParameterRanges(['PARAM_EYE_L_OPEN', 'PARAM_EYE_L_SMILE']),
+      apply(parameters, frame) { frames.push({ parameters, open: frame.eyeOpen.L }); },
+      restore() { restored++; },
+      dispose() {},
+    }),
+  } });
+  const data = await character.getLive2DPoseData();
+  assert.deepEqual(data.parts, []);
+  assert.ok(data.params.some(({ id }) => id === 'PARAM_ANGLE_X'));
+  assert.ok(data.params.some(({ id }) => id === 'PARAM_EYE_L_OPEN'));
+  assert.ok(!data.params.some(({ id }) => id === 'PARAM_CHEEK'));
+  await character.setLive2DPoseParameters({ PARAM_ANGLE_X: 15, PARAM_EYE_L_OPEN: .2, PARAM_CHEEK: 1 }, null, .5);
+  character.parameterPlayer.setMotion('PARAM_IMPORT=47');
+  character.parameterPlayer.expressionQueue.startMotion({ update(store) {
+    store.setParamFloat('PARAM_EYE_L_OPEN', .8);
+    store.setParamFloat('PARAM_EYE_L_SMILE', 1);
+  } });
+  character.evaluatePose(0);
+  const posedHead = head.quaternion.clone();
+  assert.ok(!posedHead.equals(new THREE.Quaternion()));
+  assert.equal(frames[0].parameters.PARAM_EYE_L_OPEN, .5);
+  assert.equal(frames[0].parameters.PARAM_CHEEK, 0);
+  assert.equal(frames[0].open, .559401);
+  assert.equal(character.parameterPlayer.baseline.PARAM_EYE_L_OPEN, 1);
+
+  character.motion = { update() { head.quaternion.identity(); }, dispose() {} };
+  character.evaluatePose(0);
+  assert.equal(frames.length, 1);
+  assert.ok(restored > 0);
+  assert.ok(head.quaternion.equals(new THREE.Quaternion()));
+  character.motion = null;
+  character.evaluatePose(0);
+  assert.ok(head.quaternion.equals(posedHead));
+  character.setLive2DPoseParameters(null);
+  character.evaluatePose(0);
+  assert.ok(head.quaternion.equals(new THREE.Quaternion()));
+  assert.equal(character.parameterPlayer.parameters.PARAM_EYE_L_OPEN, .8);
+  character.dispose();
+});
+
 test('source eye opening uses the composed parameter frame and follows motion changes', () => {
   const sdk = runtime();
   sdk.Live2DMotion.loadMotion = (bytes) => {

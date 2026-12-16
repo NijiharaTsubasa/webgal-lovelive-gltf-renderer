@@ -303,6 +303,7 @@ export function createExpressionAdapter(context) {
 | `parts` | 已加载模型组件，条目含 `role`、`component`、`gltf`、`root`，含义沿用 Behavior 规范 |
 | `resolveNode(role, name)` | 沿用 Behavior 规范的原始节点名解析接口 |
 | `getShaderRuntimes(material)` | 取得该运行时材质的 Shader JS 实例数组；没有则为空数组 |
+| `getPoseParameterRanges(ids)` | 根据来源参数参考区间，返回 `参数 ID → { min, max }`，供适配器声明自身支持的姿势编辑范围 |
 
 `component` 包含模型自己的表情、Behavior 参数等元数据。适配器可以据此绑定
 实际 Morph 和辅助节点，不读取宿主私有的表情控制器或节点索引。
@@ -373,10 +374,26 @@ focusAdapter.apply({ x: 0.5, y: -0.2 });
 | `apply({ x, y })` | 在本帧动作、表情、Behavior 与物理更新完成后，保存底层值并施加眼球注视；两值为零时保持底层状态 |
 | `dispose()` | 撤销覆盖并释放实例私有资源，不销毁模型共享资源 |
 
+模型使用辅助骨定位双眼时，注视适配器可提供只读的 `eyeNodes`，按角色自身的左、右顺序
+返回两个场景节点。宿主可从节点的 `matrixWorld` 读取当前眼睛位置。省略时，宿主可使用
+标准骨骼 `LeftEye` 和 `RightEye`。
+
 注视适配器仅负责眼球变化，头部与身体朝向由宿主处理。它只在参数面部模式未启用时
 应用；参数面部模式使用 §3.4 的参数叠加，两条路径不能同时覆盖眼球。
 每帧底层求值前撤销旧覆盖；切换面部模式前也须撤销，避免另一适配器将附加结果
 当作底层状态。卸载角色时销毁实例。派生几何与辅助节点遵循 §5.3 的实例隔离和恢复要求。
+
+### 5.5 Live2D 自定义姿势
+
+适配器可提供 `poseParameterRanges`，以 `参数 ID → { min, max }` 声明当前模型可编辑的面部参数。
+渲染器的 `getLive2DPoseData()` 返回 `{ params, parts: [] }`，每项参数含 `id`、`name`、
+`min`、`max` 和当前 `value`。身体参数使用 §2.2 和 §2.3 的区间。视效由当前模型的参数适配器求值。
+
+`setLive2DPoseParameters(to, from, mix)` 接收目标值和过渡起点，格式均为 `参数 ID → 有限数值`。
+宿主计算过渡进度 `mix`，默认值为 1。渲染器分别以本帧底层参数补齐两端留空的值，并在两端之间插值。
+传入 `null` 清除姿势。首次设置时，宿主可等待返回的适配器准备任务，也可等待 `prepare()`。
+参数覆盖在动作、表情和宿主控制组合后生效。左右眼有效开度依据覆盖后的开度和笑眼参数重新计算。
+姿势覆盖适用于 Live2D 参数动作和静止立绘。播放原生 3D 动作时，按原生动作与表情流程求值。
 
 ## 6. 来源播放与现有规范
 

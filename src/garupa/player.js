@@ -102,6 +102,23 @@ export class ParameterPlayer {
     // saved parameters. Expressions and host controls still apply on update.
     this.baseline = { ...this.defaults };
   }
+  applyPose({ to, from, mix, ids }, faceRanges, bodyRanges) {
+    const parameters = this.parameters;
+    for (const id of ids) {
+      if (!Object.hasOwn(faceRanges ?? {}, id) && !Object.hasOwn(bodyRanges, id)) continue;
+      const base = parameters[id];
+      const start = Number.isFinite(from?.[id]) ? from[id] : base;
+      const end = Number.isFinite(to[id]) ? to[id] : base;
+      parameters[id] = start * (1 - mix) + end * mix;
+    }
+    this.updateEyeOpen();
+  }
+  updateEyeOpen() {
+    for (const side of ['L', 'R']) {
+      this.eyeOpen[side] = sourceEyeOpen(this.motionSourceId, side,
+        this.parameters[`PARAM_EYE_${side}_OPEN`], this.parameters[`PARAM_EYE_${side}_SMILE`]);
+    }
+  }
   update(delta) {
     this.time += delta;
     return this.withClock(() => {
@@ -112,10 +129,7 @@ export class ParameterPlayer {
     if (!this.motionUpdated) for (const side of ['L', 'R']) this.store.multParamFloat(`PARAM_EYE_${side}_OPEN`, 1 - this.blink);
     if (this.speech !== null) this.store.setParamFloat('PARAM_MOUTH_OPEN_Y', this.speech);
     this.parameters = Object.freeze({ ...this.store.values });
-    for (const side of ['L', 'R']) {
-      this.eyeOpen[side] = sourceEyeOpen(this.motionSourceId, side,
-        this.parameters[`PARAM_EYE_${side}_OPEN`], this.parameters[`PARAM_EYE_${side}_SMILE`]);
-    }
+    this.updateEyeOpen();
     return this.parameters;
     });
   }
