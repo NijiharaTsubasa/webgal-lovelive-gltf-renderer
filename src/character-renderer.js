@@ -79,7 +79,8 @@ export class CharacterRenderer {
   get faceCapabilities() { return this.face?.getCapabilities(); }
   get canStopMotion() { return Boolean(this.parameterBody || this.motion?.motion?.program?.commands?.stop?.length); }
 
-  configureParameterPlayback({ runtime, adapters }) {
+  configureParameterPlayback({ runtime, adapters, live2dNaturalMotion }) {
+    this.live2dNaturalMotion = live2dNaturalMotion;
     this.parameterRuntime = runtime;
     this.parameterAdapters = adapters;
   }
@@ -663,6 +664,18 @@ export class CharacterRenderer {
           PARAM_BODY_ANGLE_X: (parameters.PARAM_BODY_ANGLE_X ?? 0) + 10 * this.focus.x,
         } : {}),
       };
+      // Cubism 2 adds sway after focus and sets breath on the temporary frame.
+      if (this.parameterBody && this.live2dNaturalMotion) {
+        const frame = this.parameterPlayer.parameters;
+        const phase = this.elapsedTime * 2 * Math.PI;
+        if (this.live2dNaturalMotion === 'breathAndSway') {
+          frame.PARAM_ANGLE_X += 7.5 * Math.sin(phase / 6.5345);
+          frame.PARAM_ANGLE_Y += 4 * Math.sin(phase / 3.5345);
+          frame.PARAM_ANGLE_Z += 5 * Math.sin(phase / 5.5345);
+          frame.PARAM_BODY_ANGLE_X += 2 * Math.sin(phase / 15.5345);
+        }
+        frame.PARAM_BREATH = .5 + .5 * Math.sin(phase / 3.2345);
+      }
       if (pose) this.parameterPlayer.applyPose(pose, faceRanges, bodyCalibration.ranges);
     }
     this.motion?.update(step);

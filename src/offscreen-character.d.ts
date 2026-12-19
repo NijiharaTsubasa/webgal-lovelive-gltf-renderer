@@ -26,6 +26,7 @@ export interface OffscreenCharacterOptions {
   /** Ready resource lookup supplied by the host; indexUrl identifies its resource scope. */
   resourceCatalog?: CharacterResourceCatalog;
   runtime: unknown;
+  live2dNaturalMotion?: 'breath' | 'breathAndSway';
   /** Create mesh cloth simulation; defaults to true. Bone physics remains available. */
   meshClothEnabled?: boolean;
   width?: number;

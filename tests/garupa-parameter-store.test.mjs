@@ -105,6 +105,38 @@ test('parameter animation retains saved values between queue samples until expli
   assert.equal(player.parameters.PARAM_EYE_L_OPEN, .69);
 });
 
+test('natural motion follows the held MTN pose without accumulating or affecting native motion', () => {
+  const character = new CharacterRenderer({ renderer: {}, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera() });
+  character.root = new THREE.Group();
+  character.config = { humanoidScale: 1 };
+  character.configureParameterPlayback({ runtime: runtime(), live2dNaturalMotion: 'breath' });
+  const player = character.ensureParameterPlayer();
+  character.pendingMotion = { generation: character.motionGeneration, parameterText: 'PARAM_IMPORT=37',
+    entry: { name: 'idle', component: {} } };
+  character.evaluatePose(0);
+  player.motionQueue.stopAllMotions();
+  character.evaluatePose(3.2345 / 4);
+  assert.equal(player.parameters.PARAM_BREATH, 1);
+  assert.equal(player.parameters.PARAM_ANGLE_X, player.baseline.PARAM_ANGLE_X);
+  character.live2dNaturalMotion = 'breathAndSway';
+  character.evaluatePose(0);
+  const held = player.parameters;
+  assert.notEqual(held.PARAM_ANGLE_X, player.baseline.PARAM_ANGLE_X);
+  character.evaluatePose(0);
+  assert.deepEqual(player.parameters, held);
+  character.setLive2DPoseParameters({ PARAM_BREATH: .25, PARAM_ANGLE_X: 10 });
+  character.evaluatePose(.1);
+  assert.equal(player.parameters.PARAM_BREATH, .25);
+  assert.equal(player.parameters.PARAM_ANGLE_X, 10);
+  character.stopMotion();
+  character.evaluatePose(.1);
+  character.motion = { update() {}, dispose() {} };
+  character.evaluatePose(.1);
+  assert.equal(player.parameters.PARAM_BREATH, player.defaults.PARAM_BREATH);
+  assert.equal(player.parameters.PARAM_ANGLE_X, player.defaults.PARAM_ANGLE_X);
+  character.dispose();
+});
+
 test('pose editing samples the current parameter frame and preserves native 3D motion', async () => {
   const scene = new THREE.Scene();
   const character = new CharacterRenderer({ renderer: {}, scene, camera: new THREE.PerspectiveCamera() });

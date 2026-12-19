@@ -101,7 +101,7 @@ export class OffscreenCharacter {
       && !this.renderer.getContext().isContextLost();
   }
 
-  async load({ modelUrl, indexUrl, resourceCatalog, runtime, framing, motion = '', expression = '', meshClothEnabled = true, focus }) {
+  async load({ modelUrl, indexUrl, resourceCatalog, runtime, live2dNaturalMotion, framing, motion = '', expression = '', meshClothEnabled = true, focus }) {
     if (typeof meshClothEnabled !== 'boolean') throw new Error('meshClothEnabled must be boolean');
     this.character.meshClothEnabled = meshClothEnabled;
     this.catalog = resourceCatalog ?? await catalogFor(indexUrl);
@@ -127,7 +127,7 @@ export class OffscreenCharacter {
       if (this.disposed) return;
       parameterEntries.push(...expandParameterManifest(manifest, config));
     }
-    this.character.configureParameterPlayback({ runtime,
+    this.character.configureParameterPlayback({ runtime, live2dNaturalMotion,
       adapters: new ExpressionAdapterRegistry(parameterEntries, '') });
     await this.character.initializeFocusAdapter();
     if (this.disposed) return;
